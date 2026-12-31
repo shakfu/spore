@@ -187,6 +187,22 @@ static void blocked_output(void) {
     closesocket(cli);
 }
 
+/* Why port.h caps the size of one send. */
+static void large_send(void) {
+    enum { LARGE = 32 << 20 };
+    puts("\n-- one large non-blocking send to a client that does not read");
+    sock srv, cli;
+    char *data = calloc(1, LARGE);
+    need(data != NULL, "calloc");
+    tcp_pair(&srv, &cli);
+    need(!set_nonblock(srv), "nonblocking");
+    long n = (long)send(srv, data, LARGE, SEND_FLAGS);
+    printf("observe  send() of %d bytes returned %ld\n", (int)LARGE, n);
+    free(data);
+    closesocket(srv);
+    closesocket(cli);
+}
+
 static void dead_peer(void) {
     puts("\n-- client resets after half-close");
     sock srv, cli;
@@ -257,6 +273,7 @@ int main(void) {
 #endif
     half_close();
     blocked_output();
+    large_send();
     dead_peer();
     udp_wake();
 #ifdef _WIN32

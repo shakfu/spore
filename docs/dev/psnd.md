@@ -58,7 +58,7 @@ Written, unreleased: `src/port.h` holds both sides, and `server.c` and `ws.c` us
 | `errno` set by `spore_new()` | map the WSA code to `errno` | The header documents `errno`. Callers need at least `EADDRINUSE` and `EACCES` |
 | `fcntl(O_NONBLOCK)` | `ioctlsocket(FIONBIO)` | |
 | `FD_CLOEXEC` | `SetHandleInformation(h, HANDLE_FLAG_INHERIT, 0)` | psnd starts child processes |
-| `send`/`recv` with `size_t` | length is `int` | Clamp each call to `INT_MAX` |
+| `send`/`recv` with `size_t` | length is `int` | Clamp `recv` to `INT_MAX` and `send` to 64 KiB: Winsock accepts one large non-blocking send whole, so stall timeouts would not see it |
 | `shutdown(fd, SHUT_WR)` | `shutdown(fd, SD_SEND)` | |
 | `poll()` | `WSAPoll()` | See below |
 | `SIGPIPE` handling | none | |

@@ -92,9 +92,12 @@ static inline void spore__sock_prepare_bind(spore__sock s) {
 
 static inline void spore__sock_no_sigpipe(spore__sock s) { (void)s; }
 
+/* Winsock accepts one large non-blocking send whole, whatever SO_SNDBUF is.
+ * Small sends keep the queue in spore, where stall timeouts see it. */
+#define SPORE__SEND_MAX 65536
 static inline ptrdiff_t spore__sock_send(spore__sock s, const void *p,
                                          size_t n) {
-    return send(s, p, n > INT_MAX ? INT_MAX : (int)n, 0);
+    return send(s, p, n > SPORE__SEND_MAX ? SPORE__SEND_MAX : (int)n, 0);
 }
 
 static inline ptrdiff_t spore__sock_recv(spore__sock s, void *p, size_t n) {
