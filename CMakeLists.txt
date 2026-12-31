@@ -10,6 +10,7 @@ cmake_dependent_option(SPORE_REALTIME
   "OpenAI Realtime API over WebSocket (spore_realtime.h); needs SPORE_WS" ON SPORE_WS OFF)
 option(SPORE_BUILD_EXAMPLES "Build the spore executable" ${PROJECT_IS_TOP_LEVEL})
 option(SPORE_BUILD_TESTS "Build tests (needs examples for integration)" ${PROJECT_IS_TOP_LEVEL})
+option(SPORE_INSTALL "Generate install rules" ${PROJECT_IS_TOP_LEVEL})
 option(SPORE_FUZZ "Build libFuzzer targets (clang only)" OFF)
 set(SPORE_SANITIZE "" CACHE STRING
     "Sanitizers for every target: address,undefined or thread")
@@ -86,20 +87,22 @@ target_compile_definitions(spore PUBLIC
   $<$<BOOL:${SPORE_LLM}>:SPORE_WITH_LLM>
   $<$<BOOL:${SPORE_REALTIME}>:SPORE_WITH_REALTIME>)
 
-include(CMakePackageConfigHelpers)
-install(TARGETS spore EXPORT spore-targets)
-install(FILES ${SPORE_HEADERS} DESTINATION ${CMAKE_INSTALL_INCLUDEDIR})
-install(EXPORT spore-targets NAMESPACE spore::
-        DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/spore)
-file(WRITE ${PROJECT_BINARY_DIR}/spore-config.cmake
-  "include(CMakeFindDependencyMacro)\n"
-  "find_dependency(Threads)\n"
-  "include(\${CMAKE_CURRENT_LIST_DIR}/spore-targets.cmake)\n")
-write_basic_package_version_file(${PROJECT_BINARY_DIR}/spore-config-version.cmake
-  COMPATIBILITY SameMinorVersion)
-install(FILES ${PROJECT_BINARY_DIR}/spore-config.cmake
-              ${PROJECT_BINARY_DIR}/spore-config-version.cmake
-        DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/spore)
+if(SPORE_INSTALL)
+  include(CMakePackageConfigHelpers)
+  install(TARGETS spore EXPORT spore-targets)
+  install(FILES ${SPORE_HEADERS} DESTINATION ${CMAKE_INSTALL_INCLUDEDIR})
+  install(EXPORT spore-targets NAMESPACE spore::
+          DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/spore)
+  file(WRITE ${PROJECT_BINARY_DIR}/spore-config.cmake
+    "include(CMakeFindDependencyMacro)\n"
+    "find_dependency(Threads)\n"
+    "include(\${CMAKE_CURRENT_LIST_DIR}/spore-targets.cmake)\n")
+  write_basic_package_version_file(${PROJECT_BINARY_DIR}/spore-config-version.cmake
+    COMPATIBILITY SameMinorVersion)
+  install(FILES ${PROJECT_BINARY_DIR}/spore-config.cmake
+                ${PROJECT_BINARY_DIR}/spore-config-version.cmake
+          DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/spore)
+endif()
 
 # ---- spore executable ---------------------------------------------------------
 
@@ -283,6 +286,7 @@ if(SPORE_FUZZ)
     set_target_properties(fuzz_${t} PROPERTIES
       C_STANDARD 11 C_STANDARD_REQUIRED ON C_EXTENSIONS OFF)
     target_include_directories(fuzz_${t} PRIVATE include src)
+    target_compile_definitions(fuzz_${t} PRIVATE SPORE_WITH_WS SPORE_WITH_REALTIME)
     target_compile_options(fuzz_${t} PRIVATE -g -O1
       -fsanitize=fuzzer,address,undefined -fno-sanitize-recover=undefined)
     target_link_options(fuzz_${t} PRIVATE -fsanitize=fuzzer,address,undefined)

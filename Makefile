@@ -107,4 +107,4 @@ install: all
 	$(CMAKE) --install $(BUILD) --prefix $(PREFIX)
 
 clean:
-	rm -rf build build-asan build-tsan build-fuzz build-mod-*
+	rm -rf build build-asan build-tsan build-fuzz build-win build-mod-*

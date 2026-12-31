@@ -1,0 +1,10 @@
+# Standalone: spore itself does not build on Windows yet.
+cmake_minimum_required(VERSION 3.21)
+project(spore_win_probe LANGUAGES C)
+enable_testing()
+add_executable(probe_poll probe_poll.c)
+if(WIN32)
+  target_link_libraries(probe_poll PRIVATE ws2_32)
+endif()
+add_test(NAME probe_poll COMMAND probe_poll)
+set_tests_properties(probe_poll PROPERTIES TIMEOUT 60)

@@ -25,6 +25,16 @@ jobs:
       - if: runner.os == 'Linux'
         run: make check-modules
 
+  # Checks the socket behaviour the Windows port relies on (docs/dev/psnd.md).
+  windows-probe:
+    runs-on: windows-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - run: cmake -S tests/win -B build-win
+      - run: cmake --build build-win --config Release
+      - run: ctest --test-dir build-win -C Release --verbose
+
   fuzz:
     runs-on: ubuntu-latest
     timeout-minutes: 75

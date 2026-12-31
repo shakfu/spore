@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- `SPORE_INSTALL` controls the install rules and defaults to on only when spore is the top-level project. Before, `make install` in a parent project also installed spore. A parent that relied on this must set it to `ON`.
+
+- The core and `ws` sources compile without `spore_llm.h` and `spore_realtime.h`, so a project can vendor only the files it uses. `src/internal.h` now includes module headers only under `SPORE_WITH_WS` and `SPORE_WITH_REALTIME`. A project that compiles `realtime.c` directly must define both.
+
 - `spore_serve_dir()` on an exact route served the root directory and answered `GET /index.html` with a redirect to `/index.html/`. An exact route set `req->tail` to a non-NULL empty span, so the `req->path` fallback never ran. `req->tail.ptr` is now NULL on exact routes.
 
 - `spore_rt_config.max_sessions` (default 4) caps concurrent realtime sessions; a further `GET /v1/realtime` gets 503 before the upgrade. Before, each connection started a session and a thread, and each session can peak at about 125 MB while transcribing 600 s of input. A 503 was chosen over accepting and closing with WebSocket 1013: it costs no session state, and the SDK reports it as a failed connect.

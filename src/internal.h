@@ -6,8 +6,12 @@
 #include "spore.h"
 
 #include <stdint.h>
+#ifdef SPORE_WITH_WS
 #include "spore_ws.h"
+#endif
+#ifdef SPORE_WITH_REALTIME
 #include "spore_realtime.h"
+#endif
 
 /* Parse a request head from buf[0..len). `scan` carries the search offset
  * for the blank line across calls; start it at 0. Returns the head length
@@ -82,6 +86,7 @@ spore_resp *spore__resp_detached(void);
  * owns fd on success. For tests/fuzz/fuzz_conn.c. Returns 0 or -1. */
 int spore__adopt(spore_server *srv, int fd);
 
+#ifdef SPORE_WITH_WS
 /* ---- WebSocket test entry points (ws.c) ------------------------------ */
 
 /* Drive the frame parser without a server; see tests/fuzz/fuzz_ws.c. */
@@ -90,9 +95,11 @@ long spore__ws_feed(spore_ws *ws, char *data, size_t len);
 void spore__ws_gone(spore_ws *ws);
 
 spore_resp *spore__ws_resp(spore_ws *ws);
+#endif
 /* Move the unsent output of a detached response to `dst`. */
 void spore__resp_take(spore_resp *resp, spore_buf *dst);
 
+#ifdef SPORE_WITH_REALTIME
 /* ---- realtime test entry points (realtime.c) ------------------------- */
 
 /* A session without a server or worker thread; see
@@ -106,6 +113,7 @@ spore__rt_sess *spore__rt_open(spore_rt *rt);
 void spore__rt_event(spore__rt_sess *s, char *data, size_t len);
 spore_ws *spore__rt_ws(spore__rt_sess *s);
 void spore__rt_close(spore__rt_sess *s);
+#endif
 
 /* ---- shared helpers --------------------------------------------------- */
 

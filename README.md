@@ -112,7 +112,7 @@ cmake -S . -B build -DSPORE_WS=ON -DSPORE_LLM=OFF
 cmake --build build && ctest --test-dir build
 ```
 
-Other options: `SPORE_SANITIZE` (for example `address,undefined`), `SPORE_FUZZ`, `SPORE_LLAMA_DIR`, and `SPORE_BUILD_TESTS` / `SPORE_BUILD_EXAMPLES`. The last two default to on only when spore is the top-level project.
+Other options: `SPORE_SANITIZE` (for example `address,undefined`), `SPORE_FUZZ`, `SPORE_LLAMA_DIR`, and `SPORE_BUILD_TESTS` / `SPORE_BUILD_EXAMPLES` / `SPORE_INSTALL`. The last three default to on only when spore is the top-level project.
 
 To use spore from another CMake project, vendor it or install it:
 
