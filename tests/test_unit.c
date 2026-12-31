@@ -1,23 +1,14 @@
 /* Unit tests for the parser, JSON and helpers. */
-#if defined(__APPLE__)
-#define _DARWIN_C_SOURCE /* INADDR_LOOPBACK, MSG_DONTWAIT */
-#else
-#define _POSIX_C_SOURCE 200809L
-#endif
+#include "port.h"
+
 #include "internal.h"
 #include "spore_json.h"
 
-#include <errno.h>
 #include <locale.h>
-#include <stdatomic.h>
 #include <math.h>
-#include <netinet/in.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <sys/socket.h>
-#include <time.h>
-#include <unistd.h>
 
 static int failures, checks;
 
@@ -496,31 +487,44 @@ static void reply_ud(spore_req *req, spore_resp *resp, void *ud) {
     spore_reply(resp, 200, "text/plain", ud, strlen(ud));
 }
 
-/* GET `path` on a fresh connection, running the loop on this thread.
- * Returns the status, or -1. */
-static int get_status(spore_server *srv, const char *path) {
-    int fd = socket(AF_INET, SOCK_STREAM, 0);
+/* A non-blocking client socket connected to `srv`. */
+static spore__sock dial(spore_server *srv) {
+    spore__sock fd = socket(AF_INET, SOCK_STREAM, 0);
     struct sockaddr_in a = {.sin_family = AF_INET,
-                            .sin_port = htons(spore_port(srv)),
-                            .sin_addr.s_addr = htonl(INADDR_LOOPBACK)};
-    if (fd < 0 || connect(fd, (struct sockaddr *)&a, sizeof a) < 0) return -1;
+                            .sin_port = htons(spore_port(srv))};
+    a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    CHECK(connect(fd, (struct sockaddr *)&a, sizeof a) == 0);
+    CHECK(spore__sock_setup(fd) == 0);
+    return fd;
+}
+
+/* recv(), running the loop on this thread until something arrives. */
+static ptrdiff_t recv_polling(spore_server *srv, spore__sock fd, char *buf,
+                              size_t cap) {
+    ptrdiff_t n = -1;
+    for (int i = 0; i < 100 && n < 0; i++) {
+        spore_poll(srv, 10);
+        n = spore__sock_recv(fd, buf, cap);
+    }
+    return n;
+}
+
+/* GET `path` on a fresh connection. Returns the status, or -1. */
+static int get_status(spore_server *srv, const char *path) {
+    spore__sock fd = dial(srv);
     char req[128], resp[256];
     int n = snprintf(req, sizeof req,
                      "GET %s HTTP/1.1\r\nHost: localhost\r\n"
                      "Connection: close\r\n\r\n", path);
     int status = -1;
-    if (send(fd, req, (size_t)n, 0) == n) {
-        for (int i = 0; i < 100; i++) {
-            spore_poll(srv, 10);
-            ssize_t k = recv(fd, resp, sizeof resp - 1, MSG_DONTWAIT);
-            if (k > 0) {
-                resp[k] = '\0';
-                status = atoi(resp + 9); /* "HTTP/1.1 NNN" */
-                break;
-            }
+    if (spore__sock_send(fd, req, (size_t)n) == n) {
+        ptrdiff_t k = recv_polling(srv, fd, resp, sizeof resp - 1);
+        if (k > 0) {
+            resp[k] = '\0';
+            status = atoi(resp + 9); /* "HTTP/1.1 NNN" */
         }
     }
-    close(fd);
+    spore__sock_close(fd);
     return status;
 }
 
@@ -540,6 +544,96 @@ static void test_unroute(void) {
     spore_free(srv);
 }
 
+static void keep_resp(spore_req *req, spore_resp *resp, void *ud) {
+    (void)req;
+    *(spore_resp **)ud = resp;
+}
+
+/* Connect, GET /late and wait for its handler. */
+static spore__sock dial_late(spore_server *srv, spore_resp **kept) {
+    CHECK(spore_route(srv, "GET", "/late", keep_resp, kept) == 0);
+    spore__sock fd = dial(srv);
+    static const char req[] = "GET /late HTTP/1.1\r\nHost: localhost\r\n\r\n";
+    CHECK(spore__sock_send(fd, req, sizeof req - 1) == (ptrdiff_t)(sizeof req - 1));
+    for (int i = 0; i < 100 && !*kept; i++) spore_poll(srv, 10);
+    CHECK(*kept != NULL);
+    return fd;
+}
+
+/* Polls needed to pass `ms`; a loop that spins needs thousands. */
+static int count_polls(spore_server *srv, int ms) {
+    int n = 0;
+    for (int64_t end = spore__now_ms() + ms; spore__now_ms() < end; n++)
+        spore_poll(srv, ms);
+    return n;
+}
+
+/* A reply made long after the client's half-close still arrives, and the
+ * loop sleeps meanwhile. `extra` bytes of further input fill the buffer, so
+ * the server stops reading before it sees EOF. */
+static void test_late_reply_after_half_close(size_t extra) {
+    spore_resp *kept = NULL;
+    spore_server *srv = spore_new(&(spore_config){0});
+    CHECK(srv != NULL);
+    if (!srv) return;
+    spore__sock fd = dial_late(srv, &kept);
+    char *junk = calloc(1, extra + 1);
+    CHECK(junk && spore__sock_send(fd, junk, extra) == (ptrdiff_t)extra);
+    free(junk);
+    spore__sock_shut_write(fd);
+    for (int i = 0; i < 5; i++) spore_poll(srv, 10); /* take in the EOF */
+    CHECK(count_polls(srv, 200) < 50);
+    if (kept) {
+        CHECK(!spore_closed(kept));
+        CHECK(spore_reply(kept, 200, "text/plain", "late", 4) == 0);
+    }
+    char buf[256];
+    ptrdiff_t n = recv_polling(srv, fd, buf, sizeof buf);
+    CHECK(n > 12 && memcmp(buf, "HTTP/1.1 200", 12) == 0);
+    spore__sock_close(fd);
+    spore_free(srv);
+}
+
+/* A half-closed client that stops reading does not make the loop spin, and
+ * gets the whole reply once it reads. */
+static void test_blocked_reply_after_half_close(void) {
+    enum { SIZE = 32 << 20 };
+    spore_resp *kept = NULL;
+    spore_server *srv = spore_new(&(spore_config){0});
+    char *body = calloc(1, SIZE);
+    CHECK(srv && body);
+    if (srv && body) {
+        spore__sock fd = dial_late(srv, &kept);
+        spore__sock_shut_write(fd);
+        for (int i = 0; i < 5; i++) spore_poll(srv, 10);
+        if (kept) CHECK(spore_reply(kept, 200, "text/plain", body, SIZE) == 0);
+        for (int i = 0; i < 20; i++) spore_poll(srv, 10); /* fill buffers */
+        CHECK(count_polls(srv, 300) < 100);
+        size_t got = 0;
+        ptrdiff_t n;
+        while ((n = recv_polling(srv, fd, body, SIZE)) > 0) got += (size_t)n;
+        CHECK(n == 0 && got > SIZE);
+        spore__sock_close(fd);
+    }
+    free(body);
+    spore_free(srv);
+}
+
+/* Failures set errno, also where the platform reports them elsewhere. */
+static void test_new_sets_errno(void) {
+    spore_server *srv = spore_new(&(spore_config){0});
+    CHECK(srv != NULL);
+    if (!srv) return;
+    errno = 0;
+    CHECK(!spore_new(&(spore_config){.port = spore_port(srv)}));
+    CHECK(errno == EADDRINUSE || errno == EACCES);
+    spore_free(srv);
+#ifndef SPORE__UNIX_SOCKETS
+    CHECK(!spore_new(&(spore_config){.unix_path = "x.sock"}) && errno == ENOTSUP);
+#endif
+}
+
+#ifndef _WIN32 /* static.c is not ported */
 static void serve_ud(spore_req *req, spore_resp *resp, void *ud) {
     spore_serve_dir(req, resp, ud);
 }
@@ -572,12 +666,19 @@ static void test_serve_dir_routes(void) {
     unlink(file);
     rmdir(root);
 }
+#endif
 
 int main(void) {
     test_parse_head();
     test_dechunk();
     test_unroute();
+#ifndef _WIN32
     test_serve_dir_routes();
+#endif
+    test_late_reply_after_half_close(0);
+    test_late_reply_after_half_close(20000);
+    test_blocked_reply_after_half_close();
+    test_new_sets_errno();
     test_tokens_and_hosts();
     test_url();
     test_json_read();

@@ -5,7 +5,6 @@ import base64
 import contextlib
 import json
 import os
-import signal
 import socket
 import struct
 import threading
@@ -13,7 +12,7 @@ import time
 
 import pytest
 
-from conftest import read_response, requires
+from conftest import full_server_only, read_response, requires
 
 pytestmark = requires("ws")
 
@@ -360,6 +359,7 @@ def _frame(tag, i, size=640):
     return bytes([tag]) + i.to_bytes(4, "big") + bytes(size - 5)
 
 
+@full_server_only
 def test_duplex_round_trip_while_sending(srv):
     n = 500
     sent = [_frame(ord("A"), i) for i in range(n)]
@@ -379,6 +379,7 @@ def test_duplex_round_trip_while_sending(srv):
         assert json.loads(ws.recv(timeout=5)) == {"dropped": 0}
 
 
+@full_server_only
 def test_duplex_slow_worker_drops_oldest(srv):
     n = 200
     with websockets.connect(url(srv, "/ws/duplex?work_us=20000")) as ws:
@@ -399,6 +400,7 @@ def test_duplex_slow_worker_drops_oldest(srv):
         assert frames[-1] == n - 1  # the newest audio survives
 
 
+@full_server_only
 def test_duplex_barge_in_discards_stale_output(srv):
     with websockets.connect(url(srv, "/ws/duplex?work_us=5000")) as ws:
         for i in range(60):
@@ -428,7 +430,7 @@ def test_shutdown_closes_with_1001(spawn):
     with websockets.connect(url(srv, "/ws/echo")) as ws:
         ws.send("x")
         assert ws.recv() == "x"
-        srv.proc.send_signal(signal.SIGTERM)
+        srv.ask_stop()
         with pytest.raises(ConnectionClosed):
             ws.recv(timeout=5)
         assert ws.close_code == 1001

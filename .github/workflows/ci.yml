@@ -25,15 +25,19 @@ jobs:
       - if: runner.os == 'Linux'
         run: make check-modules
 
-  # Checks the socket behaviour the Windows port relies on (docs/dev/psnd.md).
-  windows-probe:
+  windows: # core and ws only
     runs-on: windows-latest
-    timeout-minutes: 10
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+      # The socket behaviour the port relies on (docs/dev/psnd.md).
       - run: cmake -S tests/win -B build-win
       - run: cmake --build build-win --config Release
       - run: ctest --test-dir build-win -C Release --verbose
+      - run: cmake -S . -B build
+      - run: cmake --build build --config RelWithDebInfo
+      - run: ctest --test-dir build -C RelWithDebInfo --output-on-failure
 
   fuzz:
     runs-on: ubuntu-latest

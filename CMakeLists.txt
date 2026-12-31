@@ -3,12 +3,24 @@ project(spore VERSION 0.2.0 LANGUAGES C)
 
 # ---- options ---------------------------------------------------------------
 # The core (HTTP/1.1, access policy, static files, JSON) is always built.
+if(WIN32) # core and ws only: see docs/dev/psnd.md
+  set(posix_only OFF)
+else()
+  set(posix_only ON)
+endif()
 option(SPORE_WS  "WebSocket module (spore_ws.h)" ON)
-option(SPORE_LLM "OpenAI-compatible LLM endpoints (spore_llm.h)" ON)
+option(SPORE_LLM "OpenAI-compatible LLM endpoints (spore_llm.h)" ${posix_only})
 include(CMakeDependentOption)
 cmake_dependent_option(SPORE_REALTIME
-  "OpenAI Realtime API over WebSocket (spore_realtime.h); needs SPORE_WS" ON SPORE_WS OFF)
-option(SPORE_BUILD_EXAMPLES "Build the spore executable" ${PROJECT_IS_TOP_LEVEL})
+  "OpenAI Realtime API over WebSocket (spore_realtime.h); needs SPORE_WS" ${posix_only} SPORE_WS OFF)
+if(WIN32)
+  option(SPORE_BUILD_EXAMPLES "Build the spore executable" OFF)
+  if(SPORE_LLM OR SPORE_REALTIME OR SPORE_BUILD_EXAMPLES)
+    message(FATAL_ERROR "SPORE_LLM, SPORE_REALTIME and SPORE_BUILD_EXAMPLES are not ported to Windows")
+  endif()
+else()
+  option(SPORE_BUILD_EXAMPLES "Build the spore executable" ${PROJECT_IS_TOP_LEVEL})
+endif()
 option(SPORE_BUILD_TESTS "Build tests (needs examples for integration)" ${PROJECT_IS_TOP_LEVEL})
 option(SPORE_INSTALL "Generate install rules" ${PROJECT_IS_TOP_LEVEL})
 option(SPORE_FUZZ "Build libFuzzer targets (clang only)" OFF)
@@ -48,7 +60,10 @@ endfunction()
 
 # ---- library ---------------------------------------------------------------
 
-set(SPORE_CORE_SRC src/buf.c src/http.c src/json.c src/server.c src/static.c)
+set(SPORE_CORE_SRC src/buf.c src/http.c src/json.c src/server.c)
+if(NOT WIN32) # see docs/dev/windows-static.md
+  list(APPEND SPORE_CORE_SRC src/static.c)
+endif()
 set(SPORE_WS_SRC   src/sha1.c src/ws.c)
 set(SPORE_LLM_SRC  src/llm.c)
 set(SPORE_RT_SRC   src/realtime.c src/rt_audio.c)
@@ -80,7 +95,12 @@ target_include_directories(spore
   PUBLIC  $<BUILD_INTERFACE:${PROJECT_SOURCE_DIR}/include>
           $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>
   PRIVATE src)
-target_link_libraries(spore PUBLIC Threads::Threads m)
+target_link_libraries(spore PUBLIC Threads::Threads)
+if(WIN32)
+  target_link_libraries(spore PUBLIC ws2_32)
+else()
+  target_link_libraries(spore PUBLIC m)
+endif()
 # Consumers can test for modules with #ifdef SPORE_WITH_WS / SPORE_WITH_LLM.
 target_compile_definitions(spore PUBLIC
   $<$<BOOL:${SPORE_WS}>:SPORE_WITH_WS>
@@ -231,7 +251,10 @@ if(SPORE_BUILD_TESTS)
   add_test(NAME unit COMMAND test_unit)
 
   # Replay the fuzz seed corpus without libFuzzer, under any compiler.
-  set(replay_targets http json conn)
+  set(replay_targets http json)
+  if(NOT WIN32) # socketpair()
+    list(APPEND replay_targets conn)
+  endif()
   if(SPORE_WS)
     list(APPEND replay_targets ws)
   endif()
@@ -248,7 +271,24 @@ if(SPORE_BUILD_TESTS)
     add_test(NAME replay_${t} COMMAND replay_${t} ${seeds})
   endforeach()
 
+  # The HTTP and WebSocket tests against a server that also builds on Windows.
+  add_executable(test_server tests/test_server.c)
+  spore_c_target(test_server)
+  target_include_directories(test_server PRIVATE src)
+  target_link_libraries(test_server PRIVATE spore)
+
   find_program(UV uv)
+  if(UV)
+    add_test(NAME test_server
+      COMMAND ${UV} run --no-project --with pytest --with websockets
+              pytest -q -p no:cacheprovider test_loop.py test_http.py test_ws.py
+      WORKING_DIRECTORY ${PROJECT_SOURCE_DIR}/tests)
+    # TSan sleeps 1 s at exit while a thread runs; the stdin thread always does.
+    set_tests_properties(test_server PROPERTIES TIMEOUT 180 ENVIRONMENT
+      "SPORE_BIN=$<TARGET_FILE:test_server>;SPORE_TEST_SERVER=1;TSAN_OPTIONS=atexit_sleep_ms=0")
+  else()
+    message(STATUS "uv not found: integration tests disabled")
+  endif()
   if(SPORE_BUILD_EXAMPLES AND UV)
     add_test(NAME integration
       COMMAND ${UV} run --no-project --with pytest --with "openai[realtime]" --with websockets
@@ -268,8 +308,6 @@ if(SPORE_BUILD_TESTS)
       set_tests_properties(engines PROPERTIES LABELS engines ENVIRONMENT
         "SPORE_BIN=$<TARGET_FILE:spore_cli>;SPORE_ENGINES_BIN=$<TARGET_FILE:spore-engines>;SPORE_CHAT_MODEL=${m}/Qwen3-0.6B-Q8_0.gguf;SPORE_EMBED_MODEL=${m}/bge-small-en-v1.5-q8_0.gguf;SPORE_VOICE_LLM=${m}/Llama-3.2-1B-Instruct-Q8_0.gguf;SPORE_ASR_MODEL=${m}/ggml-base.en.bin;SPORE_ASR_SAMPLE=${SPORE_ASR_SAMPLE};SPORE_TTS_MODEL=${m}/OuteTTS-0.3-1B-Q6_K.gguf;SPORE_VOCODER=${m}/WavTokenizer-Large-75-F16.gguf;SPORE_ENGINE_GPU=${SPORE_ENGINE_GPU}")
     endif()
-  elseif(SPORE_BUILD_EXAMPLES)
-    message(STATUS "uv not found: integration tests disabled")
   endif()
 endif()
 

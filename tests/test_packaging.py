@@ -25,7 +25,7 @@ def test_sources_need_only_their_own_headers(tmp_path, ws, defs):
     headers = ["spore.h", "spore_json.h"] + (["spore_ws.h"] if ws else [])
     for h in headers:
         shutil.copy(ROOT / "include" / h, tmp_path)
-    for f in CORE + (WS if ws else []) + ["internal.h"]:
+    for f in CORE + (WS if ws else []) + ["internal.h", "port.h"]:
         shutil.copy(ROOT / "src" / f, tmp_path)
     for c in tmp_path.glob("*.c"):
         run("cc", "-std=c11", "-Wall", "-Wextra", "-Werror", "-fsyntax-only", "-I", tmp_path, c)

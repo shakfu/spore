@@ -72,7 +72,8 @@ typedef struct {
 typedef struct {
     uint16_t port;              /* loopback TCP port; 0 picks a free one */
     int ipv6;                   /* bind ::1 instead of 127.0.0.1 */
-    const char *unix_path;      /* bind this Unix socket instead of TCP */
+    const char *unix_path;      /* bind this Unix socket instead of TCP;
+                                * ENOTSUP on Windows */
     const char *token;          /* require "Authorization: Bearer <token>" */
     const char *const *origins; /* NULL-terminated extra allowed Origins */
     int origins_only;           /* allow only `origins`, no loopback ones */
@@ -153,7 +154,8 @@ int spore_closed(spore_resp *resp);
  * GET and HEAD only; ".." segments are rejected; hidden files (any segment
  * starting with '.') are 404; symlinks are followed.
  * A single-range "Range: bytes=" request gets 206, or 416 if it starts
- * past the end; multiple ranges and any If-Range get the whole file. */
+ * past the end; multiple ranges and any If-Range get the whole file.
+ * Not on Windows, nor is spore_mime(): see docs/dev/windows-static.md. */
 void spore_serve_dir(spore_req *req, spore_resp *resp, const char *root);
 const char *spore_mime(const char *path);
 

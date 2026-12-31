@@ -16,6 +16,7 @@ typedef WSAPOLLFD pfd;
 #define SHUT_WR SD_SEND
 #define SEND_FLAGS 0
 static long long now_ms(void) { return (long long)GetTickCount64(); }
+static void wait_ms(int ms) { Sleep((DWORD)ms); }
 static int set_nonblock(sock s) {
     u_long on = 1;
     return ioctlsocket(s, FIONBIO, &on);
@@ -44,6 +45,7 @@ static long long now_ms(void) {
     clock_gettime(CLOCK_MONOTONIC, &t);
     return (long long)t.tv_sec * 1000 + t.tv_nsec / 1000000;
 }
+static void wait_ms(int ms) { poll(NULL, 0, ms); }
 static int set_nonblock(sock s) { return fcntl(s, F_SETFL, O_NONBLOCK); }
 #endif
 #include <stdio.h>
@@ -164,6 +166,27 @@ static void half_close(void) {
     closesocket(wake);
 }
 
+/* spore retries a blocked send on a timer if this returns at once. */
+static void blocked_output(void) {
+    puts("\n-- client half-closes and stops reading");
+    static char block[65536];
+    sock srv, cli;
+    char buf[16];
+    int ret;
+    tcp_pair(&srv, &cli);
+    need(!shutdown(cli, SHUT_WR), "shutdown");
+    need(recv(srv, buf, sizeof buf, 0) == 0, "recv EOF");
+    need(!set_nonblock(srv), "nonblocking");
+    for (int idle = 0; idle < 5;) { /* until the buffers stay full */
+        if (send(srv, block, sizeof block, SEND_FLAGS) > 0) idle = 0;
+        else idle++, wait_ms(20);
+    }
+    pfd p = {srv, POLLOUT, 0};
+    observe("output blocked, POLLOUT", &p, 1, WAIT, &ret);
+    closesocket(srv);
+    closesocket(cli);
+}
+
 static void dead_peer(void) {
     puts("\n-- client resets after half-close");
     sock srv, cli;
@@ -233,6 +256,7 @@ int main(void) {
     signal(SIGPIPE, SIG_IGN);
 #endif
     half_close();
+    blocked_output();
     dead_peer();
     udp_wake();
 #ifdef _WIN32

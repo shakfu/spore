@@ -1,4 +1,4 @@
-# Standalone: spore itself does not build on Windows yet.
+# Standalone, so that it reports even when spore does not build.
 cmake_minimum_required(VERSION 3.21)
 project(spore_win_probe LANGUAGES C)
 enable_testing()

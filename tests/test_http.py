@@ -2,7 +2,6 @@
 
 import os
 import re
-import signal
 import socket
 import stat
 import subprocess
@@ -10,7 +9,7 @@ import time
 
 import pytest
 
-from conftest import SPORE, read_response, request, wait_for
+from conftest import IS_TEST_SERVER, SPORE, full_server_only, posix_only, read_response, request, wait_for
 
 
 def get(path="/health", host="localhost", extra=""):
@@ -64,6 +63,7 @@ def test_unknown_path_and_method(srv):
     assert status == 405 and h["allow"] == "POST"
 
 
+@posix_only
 def test_accept_backs_off_when_out_of_descriptors(spawn):
     # 16 descriptors fit about 10 connections. Before the backoff, the
     # listener stayed readable while accept() failed with EMFILE: one core spun.
@@ -246,6 +246,7 @@ def test_idle_connection_closed(spawn):
         assert 0.15 < time.time() - t < 0.6
 
 
+@full_server_only
 def test_stalled_reader_closed(tmp_path, spawn):
     (tmp_path / "big.bin").write_bytes(bytes(32 << 20))
     srv = spawn("--path", str(tmp_path), "--idle-ms", "300")
@@ -262,6 +263,7 @@ def test_stalled_reader_closed(tmp_path, spawn):
         assert got < 32 << 20  # closed before the whole file was sent
 
 
+@full_server_only
 @pytest.mark.parametrize("args,needle", [
     (["--port", "70000"], "--port"),
     (["--port", "80x"], "--port"),
@@ -369,6 +371,7 @@ def test_extra_hosts(spawn):
     assert request(srv, get(host="evil.com"))[0] == 403
 
 
+@posix_only
 def test_extra_hosts_checked_on_unix_socket(spawn, sock_path):
     srv = spawn("--unix", sock_path, "--allow-host", "spore.example.com")
     assert request(srv, get(host="spore.example.com"))[0] == 200
@@ -406,6 +409,7 @@ def test_token_rejection_keeps_pipelined_request(spawn):
         assert read_response(s)[0] == 200
 
 
+@full_server_only
 def test_token_file(spawn, tmp_path):
     path = tmp_path / "token"
     path.write_text("old")
@@ -421,6 +425,7 @@ def test_token_file(spawn, tmp_path):
     assert request(srv, get(extra=f"Authorization: Bearer {token}\r\n"))[0] == 200
 
 
+@posix_only
 def test_unix_socket_in_use_is_not_taken_over(spawn, sock_path):
     path = sock_path
     first = spawn("--unix", path)
@@ -429,6 +434,7 @@ def test_unix_socket_in_use_is_not_taken_over(spawn, sock_path):
     assert request(first, get(host="x"))[0] == 200
 
 
+@posix_only
 def test_stale_unix_socket_replaced(spawn, sock_path):
     path = sock_path
     old = spawn("--unix", path)
@@ -438,6 +444,7 @@ def test_stale_unix_socket_replaced(spawn, sock_path):
     assert request(spawn("--unix", path), get(host="x"))[0] == 200
 
 
+@posix_only
 def test_unix_socket(spawn, sock_path):
     path = sock_path
     srv = spawn("--unix", path)
@@ -477,8 +484,14 @@ def test_not_reachable_on_other_interfaces(srv):
 # ---- static files --------------------------------------------------------
 
 
+def needs_static():
+    if IS_TEST_SERVER:
+        pytest.skip("needs --path")
+
+
 @pytest.fixture
 def site(tmp_path, spawn):
+    needs_static()
     (tmp_path / "index.html").write_text("<h1>home</h1>")
     (tmp_path / "app.js").write_text("console.log(1)")
     (tmp_path / "UP.JS").write_text("1")
@@ -530,6 +543,7 @@ def test_static_missing_and_api_routes_still_win(site):
 
 @pytest.fixture
 def media(tmp_path, spawn):
+    needs_static()
     data = bytes(range(256)) * 4
     (tmp_path / "a.bin").write_bytes(data)
     (tmp_path / "empty.bin").write_bytes(b"")
@@ -619,7 +633,7 @@ def test_shutdown_closes_idle_connections(srv):
         s.sendall(get())
         read_response(s)
         t = time.time()
-        srv.proc.send_signal(signal.SIGTERM)
+        srv.ask_stop()
         assert closed_by_peer(s)
         assert srv.proc.wait(timeout=5) == 0
         assert time.time() - t < 1
@@ -629,7 +643,7 @@ def test_shutdown_finishes_request_in_progress(srv):
     with srv.connect() as s:
         s.sendall(b"GET /health HTTP/1.1\r\nHost: loc")
         time.sleep(0.1)
-        srv.proc.send_signal(signal.SIGTERM)
+        srv.ask_stop()
         time.sleep(0.2)
         with pytest.raises(ConnectionRefusedError):
             srv.connect()  # the listener is closed first
@@ -646,7 +660,7 @@ def test_shutdown_deadline(spawn):
         s.sendall(b"GET /health HTTP/1.1\r\nHost: loc")
         time.sleep(0.1)
         t = time.time()
-        srv.proc.send_signal(signal.SIGTERM)
+        srv.ask_stop()
         assert srv.proc.wait(timeout=5) == 0
         assert 0.25 < time.time() - t < 1.5
 
@@ -655,9 +669,9 @@ def test_second_signal_ends_shutdown(srv):
     with srv.connect() as s:
         s.sendall(b"GET /health HTTP/1.1\r\nHost: loc")
         time.sleep(0.1)
-        srv.proc.send_signal(signal.SIGTERM)
+        srv.ask_stop()
         time.sleep(0.2)
         t = time.time()
-        srv.proc.send_signal(signal.SIGTERM)
+        srv.ask_stop()
         assert srv.proc.wait(timeout=5) == 0
         assert time.time() - t < 1

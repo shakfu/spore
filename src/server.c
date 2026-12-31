@@ -1,45 +1,26 @@
 /* Event loop, connections, responses and the local-only access policy.
  * SPDX-License-Identifier: MIT */
-#if defined(__linux__)
-#define _GNU_SOURCE /* SO_PEERCRED */
-#elif defined(__APPLE__)
-#define _DARWIN_C_SOURCE
-#else
-#define _POSIX_C_SOURCE 200809L
-#endif
+#include "port.h"
 
 #include "internal.h"
 
-#include <errno.h>
-#include <fcntl.h>
-#include <netinet/in.h>
-#include <netinet/tcp.h>
-#include <poll.h>
-#include <pthread.h>
-#include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <sys/socket.h>
+#ifdef SPORE__UNIX_SOCKETS
 #include <sys/stat.h>
 #include <sys/un.h>
-#include <time.h>
-#include <unistd.h>
-
-#ifdef MSG_NOSIGNAL
-#define SEND_FLAGS MSG_NOSIGNAL
-#else
-#define SEND_FLAGS 0 /* SO_NOSIGPIPE is set per socket instead */
 #endif
 
 #define IN_INITIAL 4096
 #define DRAIN_MS 2000
+#define HUP_RETRY_MS 10       /* see SPORE__HUP_REPEATS in spore_poll() */
 #define ACCEPT_BACKOFF_MS 100 /* listener unpolled after EMFILE and friends */
 
 enum { RS_NEW, RS_STREAM, RS_DONE };
 
 struct spore_resp {
-    pthread_mutex_t mu;
+    spore__mutex mu;
     spore_server *srv; /* NULL once the loop has let go */
     int refs;          /* loop + handler */
     int state;
@@ -59,7 +40,7 @@ struct spore_resp {
 };
 
 typedef struct {
-    int fd;
+    spore__sock fd;
     char *in;
     size_t in_len, in_cap;
     size_t scan;       /* blank-line search offset */
@@ -69,6 +50,7 @@ typedef struct {
     spore_req req;
     int draining;      /* write side shut, discarding input until EOF */
     int eof;           /* peer shut its write side: no more input */
+    int hup_wait;      /* hung up and not writable: retry on a timer */
     int64_t t_start;   /* first byte of the pending request, 0 if none */
     int64_t t_active;  /* last I/O */
     int64_t t_sent;    /* output pending and unsent since then; 0 if none */
@@ -99,16 +81,16 @@ struct spore_server {
     spore_config cfg;
     char *token;
     char *unix_path;
-    int lfd;
-    int wake[2];
-    atomic_int wake_pending;
-    atomic_int stop;
+    spore__sock lfd;
+    spore__sock wake[2];
+    spore__atomic wake_pending;
+    spore__atomic stop;
     uint16_t port;
     route *routes;
     size_t n_routes;
     conn **conns;
     size_t n_conns;
-    struct pollfd *pfds;
+    spore__pollfd *pfds;
     conn *dispatching; /* connection whose handler is running */
     int shutting;      /* spore_shutdown() is draining connections */
     int64_t accept_at; /* listener unpolled until then */
@@ -116,26 +98,20 @@ struct spore_server {
 
 /* Set while a thread runs spore_poll(); lets responses skip the wake-up
  * write when completed on the loop thread itself. */
-static _Thread_local spore_server *tl_loop;
-
-static int64_t now_ms(void) {
-    struct timespec ts;
-    clock_gettime(CLOCK_MONOTONIC, &ts);
-    return (int64_t)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
-}
-
-static int set_flags(int fd) {
-    int fl = fcntl(fd, F_GETFL);
-    if (fl < 0 || fcntl(fd, F_SETFL, fl | O_NONBLOCK) < 0) return -1;
-    return fcntl(fd, F_SETFD, FD_CLOEXEC);
-}
+static SPORE__THREAD_LOCAL spore_server *tl_loop;
 
 static void wake(spore_server *s) {
     if (tl_loop == s) return;
-    if (!atomic_exchange(&s->wake_pending, 1)) {
-        ssize_t n = write(s->wake[1], "", 1);
-        (void)n; /* a full pipe already guarantees a wake-up */
-    }
+    if (!spore__atomic_exchange(&s->wake_pending, 1))
+        spore__wake_send(s->wake);
+}
+
+static void remove_unix(spore_server *s) {
+#ifdef SPORE__UNIX_SOCKETS
+    if (s->unix_path) unlink(s->unix_path);
+#else
+    (void)s;
+#endif
 }
 
 /* ---- responses -------------------------------------------------------- */
@@ -174,7 +150,7 @@ static void http_date(char out[32]) {
                                      "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"};
     time_t t = time(NULL);
     struct tm tm;
-    gmtime_r(&t, &tm);
+    spore__gmtime(t, &tm);
     snprintf(out, 32, "%s, %02d %s %04d %02d:%02d:%02d GMT", wd[tm.tm_wday],
              tm.tm_mday, mo[tm.tm_mon], tm.tm_year + 1900, tm.tm_hour,
              tm.tm_min, tm.tm_sec);
@@ -182,7 +158,7 @@ static void http_date(char out[32]) {
 
 /* clen < 0 starts a streamed body. Caller holds r->mu. */
 static void write_head(spore_resp *r, int status, const char *ctype,
-                       long clen) {
+                       long long clen) {
     char date[32];
     http_date(date);
     r->status = status;
@@ -193,7 +169,7 @@ static void write_head(spore_resp *r, int status, const char *ctype,
     if (status == 204 || status == 304) {
         /* no body, no length */
     } else if (clen >= 0) {
-        spore_buf_printf(o, "Content-Length: %ld\r\n", clen);
+        spore_buf_printf(o, "Content-Length: %lld\r\n", clen);
     } else if (r->minor >= 1) {
         spore_buf_puts(o, "Transfer-Encoding: chunked\r\n");
         r->chunked = 1;
@@ -206,20 +182,20 @@ static void write_head(spore_resp *r, int status, const char *ctype,
 }
 
 static void release(spore_resp *r) {
-    pthread_mutex_lock(&r->mu);
+    spore__lock(&r->mu);
     int n = --r->refs;
-    pthread_mutex_unlock(&r->mu);
+    spore__unlock(&r->mu);
     if (n) return;
-    pthread_mutex_destroy(&r->mu);
+    spore__mutex_destroy(&r->mu);
     spore_buf_free(&r->hdrs);
     spore_buf_free(&r->out);
     free(r);
 }
 
 void spore__resp_retain(spore_resp *r) {
-    pthread_mutex_lock(&r->mu);
+    spore__lock(&r->mu);
     r->refs++;
-    pthread_mutex_unlock(&r->mu);
+    spore__unlock(&r->mu);
 }
 
 void spore__resp_release(spore_resp *r) { release(r); }
@@ -230,7 +206,7 @@ static void finish(spore_resp *r) {
         spore_buf_puts(&r->out, "0\r\n\r\n");
     r->state = RS_DONE;
     if (r->srv) wake(r->srv);
-    pthread_mutex_unlock(&r->mu);
+    spore__unlock(&r->mu);
     release(r);
 }
 
@@ -247,23 +223,23 @@ static int valid_header(const char *s, int name) {
 int spore_set_header(spore_resp *r, const char *name, const char *value) {
     if (!*name || !valid_header(name, 1) || !valid_header(value, 0))
         return -1;
-    pthread_mutex_lock(&r->mu);
+    spore__lock(&r->mu);
     int ok = r->state == RS_NEW && !r->closed;
     if (ok) spore_buf_printf(&r->hdrs, "%s: %s\r\n", name, value);
-    pthread_mutex_unlock(&r->mu);
+    spore__unlock(&r->mu);
     return ok ? 0 : -1;
 }
 
 int spore_reply(spore_resp *r, int status, const char *ctype,
                 const void *body, size_t len) {
-    pthread_mutex_lock(&r->mu);
+    spore__lock(&r->mu);
     if (r->state == RS_DONE) {
-        pthread_mutex_unlock(&r->mu);
+        spore__unlock(&r->mu);
         return -1;
     }
     int ok = r->state == RS_NEW && !r->closed;
     if (ok) {
-        write_head(r, status, ctype, (long)len);
+        write_head(r, status, ctype, (long long)len);
         if (!r->head_only && status != 204 && status != 304)
             spore_buf_add(&r->out, body, len);
         ok = !r->out.err;
@@ -273,14 +249,14 @@ int spore_reply(spore_resp *r, int status, const char *ctype,
 }
 
 int spore_begin(spore_resp *r, int status, const char *ctype) {
-    pthread_mutex_lock(&r->mu);
+    spore__lock(&r->mu);
     int ok = r->state == RS_NEW && !r->closed;
     if (ok) {
         write_head(r, status, ctype, -1);
         r->state = RS_STREAM;
         if (r->srv) wake(r->srv);
     }
-    pthread_mutex_unlock(&r->mu);
+    spore__unlock(&r->mu);
     return ok ? 0 : -1;
 }
 
@@ -300,7 +276,7 @@ static void arm_drain(spore_resp *r) {
 }
 
 int spore_write(spore_resp *r, const void *data, size_t len) {
-    pthread_mutex_lock(&r->mu);
+    spore__lock(&r->mu);
     int ok = r->state == RS_STREAM && !r->closed && !r->out.err &&
              !overflow(r, r->head_only ? 0 : len);
     if (ok && len && !r->head_only) {
@@ -310,7 +286,7 @@ int spore_write(spore_resp *r, const void *data, size_t len) {
         arm_drain(r);
         if (r->srv) wake(r->srv);
     }
-    pthread_mutex_unlock(&r->mu);
+    spore__unlock(&r->mu);
     return ok ? 0 : -1;
 }
 
@@ -336,9 +312,9 @@ int spore_sse(spore_resp *r, const char *event, const char *data,
 }
 
 int spore_end(spore_resp *r) {
-    pthread_mutex_lock(&r->mu);
+    spore__lock(&r->mu);
     if (r->state == RS_DONE) {
-        pthread_mutex_unlock(&r->mu);
+        spore__unlock(&r->mu);
         return -1;
     }
     int ok = r->state == RS_STREAM && !r->closed;
@@ -350,7 +326,7 @@ int spore_end(spore_resp *r) {
 
 int spore__write2(spore_resp *r, const void *a, size_t alen, const void *b,
                   size_t blen, int end) {
-    pthread_mutex_lock(&r->mu);
+    spore__lock(&r->mu);
     int ok = r->state == RS_STREAM && !r->closed && !r->out.err &&
              !overflow(r, r->head_only ? 0 : alen + blen);
     if (ok && !r->head_only) {
@@ -365,36 +341,36 @@ int spore__write2(spore_resp *r, const void *a, size_t alen, const void *b,
         finish(r); /* unlocks and drops the handler's reference */
         return ok ? 0 : -1;
     }
-    pthread_mutex_unlock(&r->mu);
+    spore__unlock(&r->mu);
     return ok ? 0 : -1;
 }
 
 size_t spore__pending(spore_resp *r) {
-    pthread_mutex_lock(&r->mu);
+    spore__lock(&r->mu);
     size_t n = r->out.len - r->off;
-    pthread_mutex_unlock(&r->mu);
+    spore__unlock(&r->mu);
     return n;
 }
 
 void spore__resp_take(spore_resp *r, spore_buf *dst) {
-    pthread_mutex_lock(&r->mu);
+    spore__lock(&r->mu);
     if (r->out.len > r->off)
         spore_buf_add(dst, r->out.ptr + r->off, r->out.len - r->off);
     r->off = r->out.len = 0;
-    pthread_mutex_unlock(&r->mu);
+    spore__unlock(&r->mu);
 }
 
 int spore_closed(spore_resp *r) {
-    pthread_mutex_lock(&r->mu);
+    spore__lock(&r->mu);
     int c = r->closed;
-    pthread_mutex_unlock(&r->mu);
+    spore__unlock(&r->mu);
     return c;
 }
 
 static spore_resp *resp_new(spore_server *s, const spore_req *req, int keep) {
     spore_resp *r = calloc(1, sizeof *r);
     if (!r) return NULL;
-    pthread_mutex_init(&r->mu, NULL);
+    spore__mutex_init(&r->mu);
     r->srv = s;
     r->refs = 2;
     r->minor = req ? req->minor : 1;
@@ -424,7 +400,7 @@ int spore__upgrade(spore_resp *r, const char *extra,
     spore_server *s = r->srv; /* written only by the loop thread */
     if (!s || tl_loop != s || !s->dispatching || s->dispatching->resp != r)
         return -1;
-    pthread_mutex_lock(&r->mu);
+    spore__lock(&r->mu);
     int ok = r->state == RS_NEW && !r->closed;
     if (ok) {
         spore_buf_puts(&r->out, "HTTP/1.1 101 Switching Protocols\r\n");
@@ -438,7 +414,7 @@ int spore__upgrade(spore_resp *r, const char *extra,
         r->keep_alive = 0;
         r->head_only = 0;
     }
-    pthread_mutex_unlock(&r->mu);
+    spore__unlock(&r->mu);
     if (!ok) return -1;
     s->dispatching->up = *hooks;
     s->dispatching->up_max = max_in;
@@ -467,13 +443,13 @@ static void log_begin(spore_server *s, conn *c, const spore_req *req,
 static void detach(spore_server *s, conn *c, int closed) {
     spore_resp *r = c->resp;
     if (!r) return;
-    pthread_mutex_lock(&r->mu);
+    spore__lock(&r->mu);
     r->srv = NULL;
     if (closed) r->closed = 1;
     spore_access a = {.status = r->status, .bytes = r->sent,
                       .aborted = r->state != RS_DONE || r->off < r->out.len,
                       .reason = c->why};
-    pthread_mutex_unlock(&r->mu);
+    spore__unlock(&r->mu);
     release(r);
     c->resp = NULL;
     if (!c->logging) return;
@@ -482,14 +458,14 @@ static void detach(spore_server *s, conn *c, int closed) {
         a.method = (spore_str){c->lg.ptr, c->lg_mlen};
         a.target = (spore_str){c->lg.ptr + c->lg_mlen, c->lg.len - c->lg_mlen};
     }
-    a.ms = now_ms() - c->t_req;
+    a.ms = spore__now_ms() - c->t_req;
     s->cfg.log(&a, s->cfg.log_ud);
 }
 
 static void conn_free(spore_server *s, conn *c) {
     detach(s, c, 1);
     if (c->up.on_close) c->up.on_close(c->up.ctx);
-    close(c->fd);
+    spore__sock_close(c->fd);
     free(c->in);
     spore_buf_free(&c->lg);
     free(c);
@@ -501,7 +477,7 @@ static void conn_close(spore_server *s, size_t i) {
 }
 
 static void start_drain(conn *c, int64_t now) {
-    shutdown(c->fd, SHUT_WR);
+    spore__sock_shut_write(c->fd);
     c->draining = 1;
     c->in_len = 0;
     c->t_active = now;
@@ -714,21 +690,19 @@ static void dispatch(spore_server *s, conn *c, spore_req *req) {
 static int flush(conn *c, int64_t now, int idle_ms) {
     spore_resp *r = c->resp;
     int rc = 0;
-    pthread_mutex_lock(&r->mu);
+    spore__lock(&r->mu);
     while (r->off < r->out.len) {
-        ssize_t n = send(c->fd, r->out.ptr + r->off, r->out.len - r->off,
-                         SEND_FLAGS);
+        ptrdiff_t n = spore__sock_send(c->fd, r->out.ptr + r->off,
+                                       r->out.len - r->off);
         if (n > 0) {
             r->off += (size_t)n;
             r->sent += (uint64_t)n;
             c->t_active = now;
             c->t_sent = now;
-        } else if (n < 0 && errno == EINTR) {
-            continue;
-        } else if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
-            break;
         } else {
-            rc = -1;
+            int e = n < 0 ? spore__sock_error() : SPORE__SOCK_FATAL;
+            if (e == SPORE__SOCK_RETRY) continue;
+            if (e != SPORE__SOCK_AGAIN) rc = -1;
             break;
         }
     }
@@ -745,15 +719,15 @@ static int flush(conn *c, int64_t now, int idle_ms) {
     if (r->out.err || r->closed) rc = -1; /* closed: overflow() */
     if (c->t_sent && now - c->t_sent > idle_ms) rc = -1; /* peer stopped reading */
     if (!rc && r->state == RS_DONE && !r->out.len) rc = 1;
-    pthread_mutex_unlock(&r->mu);
+    spore__unlock(&r->mu);
     return rc;
 }
 
 static int want_write(conn *c) {
     if (!c->resp) return 0;
-    pthread_mutex_lock(&c->resp->mu);
+    spore__lock(&c->resp->mu);
     int w = c->resp->out.len > c->resp->off;
-    pthread_mutex_unlock(&c->resp->mu);
+    spore__unlock(&c->resp->mu);
     return w;
 }
 
@@ -786,7 +760,8 @@ static int conn_read(spore_server *s, conn *c, int64_t now) {
             size_t cap = c->in_cap * 2 < lim ? c->in_cap * 2 : lim;
             if (grow_in(c, cap)) return -1;
         }
-        ssize_t n = recv(c->fd, c->in + c->in_len, c->in_cap - c->in_len, 0);
+        ptrdiff_t n = spore__sock_recv(c->fd, c->in + c->in_len,
+                                       c->in_cap - c->in_len);
         if (n > 0) {
             if (!c->in_len && !c->t_start && !c->resp) c->t_start = now;
             c->in_len += (size_t)n;
@@ -798,9 +773,9 @@ static int conn_read(spore_server *s, conn *c, int64_t now) {
             c->eof = 1;
             return 0;
         }
-        if (errno == EINTR) continue;
-        if (errno == EAGAIN || errno == EWOULDBLOCK) return 0;
-        return -1;
+        int e = spore__sock_error();
+        if (e == SPORE__SOCK_RETRY) continue;
+        return e == SPORE__SOCK_AGAIN ? 0 : -1;
     }
 }
 
@@ -899,8 +874,8 @@ static int conn_service(spore_server *s, conn *c, int64_t now) {
             if (!chunked && grow_in(c, c->need + 1)) return -1;
             if (expect && (chunked ? c->in_len == (size_t)h : c->in_len < c->need)) {
                 static const char cont[] = "HTTP/1.1 100 Continue\r\n\r\n";
-                if (send(c->fd, cont, sizeof cont - 1, SEND_FLAGS) !=
-                    (ssize_t)(sizeof cont - 1))
+                if (spore__sock_send(c->fd, cont, sizeof cont - 1) !=
+                    (ptrdiff_t)(sizeof cont - 1))
                     return -1;
             }
         }
@@ -947,10 +922,21 @@ static int conn_service(spore_server *s, conn *c, int64_t now) {
     return 0;
 }
 
-static int peer_allowed(spore_server *s, int fd,
+/* in6addr_loopback needs an extra import library on some Windows SDKs. */
+static struct in6_addr loopback6(void) {
+    struct in6_addr a;
+    memset(&a, 0, sizeof a);
+    a.s6_addr[15] = 1;
+    return a;
+}
+
+static int peer_allowed(spore_server *s, spore__sock fd,
                         const struct sockaddr_storage *ss) {
     if (s->unix_path) {
-#if defined(SO_PEERCRED)
+#if !defined(SPORE__UNIX_SOCKETS)
+        (void)fd;
+        return 0; /* spore_new() refuses unix_path */
+#elif defined(SO_PEERCRED)
         struct ucred cr;
         socklen_t len = sizeof cr;
         if (getsockopt(fd, SOL_SOCKET, SO_PEERCRED, &cr, &len) < 0) return 0;
@@ -968,20 +954,17 @@ static int peer_allowed(spore_server *s, int fd,
     }
     if (ss->ss_family == AF_INET6) {
         const struct sockaddr_in6 *a = (const struct sockaddr_in6 *)ss;
-        return memcmp(&a->sin6_addr, &in6addr_loopback, 16) == 0;
+        struct in6_addr lo = loopback6();
+        return memcmp(&a->sin6_addr, &lo, sizeof lo) == 0;
     }
     return 0;
 }
 
 /* Register an accepted socket. Returns 0, or -1 (the caller closes fd). */
-static int add_conn(spore_server *s, int fd, int64_t now) {
-    int one = 1;
-    if (set_flags(fd) < 0) return -1;
-    if (!s->unix_path)
-        setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &one, sizeof one);
-#ifdef SO_NOSIGPIPE
-    setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &one, sizeof one);
-#endif
+static int add_conn(spore_server *s, spore__sock fd, int64_t now) {
+    if (spore__sock_setup(fd) < 0) return -1;
+    if (!s->unix_path) spore__sock_enable(fd, IPPROTO_TCP, TCP_NODELAY);
+    spore__sock_no_sigpipe(fd);
     conn *c = calloc(1, sizeof *c);
     size_t cap = s->cfg.max_header + 1 < IN_INITIAL ? s->cfg.max_header + 1
                                                      : IN_INITIAL;
@@ -1000,22 +983,24 @@ static void accept_all(spore_server *s, int64_t now) {
     while (s->n_conns < s->cfg.max_conns) {
         struct sockaddr_storage ss;
         socklen_t sl = sizeof ss;
-        int fd = accept(s->lfd, (struct sockaddr *)&ss, &sl);
-        if (fd < 0) {
-            if (errno == EINTR || errno == ECONNABORTED) continue;
+        spore__sock fd = accept(s->lfd, (struct sockaddr *)&ss, &sl);
+        if (fd == SPORE__NO_SOCK) {
+            int e = spore__sock_error();
+            if (e == SPORE__SOCK_RETRY || spore__accept_aborted()) continue;
             /* Out of descriptors or memory: the listener stays readable,
              * so polling it again at once would spin. */
-            if (errno != EAGAIN && errno != EWOULDBLOCK)
+            if (e != SPORE__SOCK_AGAIN)
                 s->accept_at = now + ACCEPT_BACKOFF_MS;
             return;
         }
-        if (!peer_allowed(s, fd, &ss) || add_conn(s, fd, now) < 0) close(fd);
+        if (!peer_allowed(s, fd, &ss) || add_conn(s, fd, now) < 0)
+            spore__sock_close(fd);
     }
 }
 
 int spore__adopt(spore_server *s, int fd) {
     if (s->n_conns >= s->cfg.max_conns) return -1;
-    return add_conn(s, fd, now_ms());
+    return add_conn(s, fd, spore__now_ms());
 }
 
 /* When conn_service() would next act on a timeout, or INT64_MAX. */
@@ -1030,10 +1015,10 @@ int spore_poll(spore_server *s, int timeout_ms) {
     tl_loop = s;
     size_t n = 2;
     int64_t next = INT64_MAX;
-    s->pfds[0] = (struct pollfd){s->wake[0], POLLIN, 0};
-    int64_t now = now_ms();
+    s->pfds[0] = (spore__pollfd){s->wake[0], POLLIN, 0};
+    int64_t now = spore__now_ms();
     int polled = s->n_conns < s->cfg.max_conns && now >= s->accept_at;
-    s->pfds[1] = (struct pollfd){polled ? s->lfd : -1, POLLIN, 0};
+    s->pfds[1] = (spore__pollfd){polled ? s->lfd : SPORE__NO_SOCK, POLLIN, 0};
     if (!polled && s->accept_at > now) next = s->accept_at;
     for (size_t i = 0; i < s->n_conns; i++) {
         conn *c = s->conns[i];
@@ -1041,8 +1026,15 @@ int spore_poll(spore_server *s, int timeout_ms) {
         if (!c->eof && (c->in_len < c->in_cap || c->in_cap < in_limit(s, c)))
             ev |= POLLIN;
         if (want_write(c)) ev |= POLLOUT;
-        s->pfds[n++] = (struct pollfd){c->fd, ev, 0};
         int64_t d = deadline(s, c);
+        spore__sock fd = c->fd;
+        if (SPORE__HUP_REPEATS && !(ev & POLLIN) && (!ev || c->hup_wait)) {
+            /* Polling a hung-up socket would return at once: skip it, and
+             * with output blocked, let conn_service() retry the send. */
+            fd = SPORE__NO_SOCK;
+            if (ev && now + HUP_RETRY_MS < d) d = now + HUP_RETRY_MS;
+        }
+        s->pfds[n++] = (spore__pollfd){fd, ev, 0};
         if (d < next) next = d;
     }
     if (next != INT64_MAX) {
@@ -1050,17 +1042,16 @@ int spore_poll(spore_server *s, int timeout_ms) {
         if (wait < 0) wait = 0;
         if (timeout_ms < 0 || wait < timeout_ms) timeout_ms = (int)wait;
     }
-    if (poll(s->pfds, n, timeout_ms) < 0 && errno != EINTR) {
+    if (spore__poll(s->pfds, n, timeout_ms) < 0) {
         tl_loop = NULL;
         return -1;
     }
-    now = now_ms();
+    now = spore__now_ms();
     if (s->pfds[0].revents & POLLIN) {
         /* Drain before clearing: the reverse order can swallow a byte
          * written after the clear, leaving wake_pending stuck at 1. */
-        char tmp[64];
-        while (read(s->wake[0], tmp, sizeof tmp) > 0) {}
-        atomic_store(&s->wake_pending, 0);
+        spore__wake_drain(s->wake);
+        spore__atomic_store(&s->wake_pending, 0);
     }
     /* Reverse order: conn_close() moves the last connection into slot i. */
     for (size_t i = s->n_conns; i-- > 0;) {
@@ -1069,9 +1060,12 @@ int spore_poll(spore_server *s, int timeout_ms) {
         /* POLLHUP is a half-close on macOS, a full close on Linux. Read to
          * EOF first: closing with unread input sends RST, which can destroy
          * the reply. Once input is not polled (EOF seen, or buffer full), a
-         * POLLHUP closes. Linux reports it then; macOS does not. */
-        if ((re & POLLERR) ||
-            ((re & POLLHUP) && !(s->pfds[2 + i].events & POLLIN)) ||
+         * POLLHUP closes. Linux reports it then; macOS does not. Windows
+         * reports it for a half-close too: there, only send() tells. */
+        int hup = (re & POLLHUP) && !(s->pfds[2 + i].events & POLLIN);
+        c->hup_wait = hup && !(re & POLLOUT);
+        if (SPORE__HUP_REPEATS && hup) re &= ~POLLHUP, hup = 0;
+        if ((re & POLLERR) || hup ||
             ((re & (POLLIN | POLLHUP)) && conn_read(s, c, now) < 0)) {
             conn_close(s, i);
             continue;
@@ -1084,24 +1078,23 @@ int spore_poll(spore_server *s, int timeout_ms) {
 }
 
 int spore_run(spore_server *s) {
-    while (!atomic_load(&s->stop))
+    while (!spore__atomic_load(&s->stop))
         if (spore_poll(s, -1) < 0) return -1;
-    atomic_store(&s->stop, 0);
+    spore__atomic_store(&s->stop, 0);
     return 0;
 }
 
 void spore_stop(spore_server *s) {
-    atomic_store(&s->stop, 1);
-    ssize_t n = write(s->wake[1], "", 1);
-    (void)n;
+    spore__atomic_store(&s->stop, 1);
+    spore__wake_send(s->wake);
 }
 
 int spore_shutdown(spore_server *s, int timeout_ms) {
-    int64_t end = now_ms() + (timeout_ms > 0 ? timeout_ms : 0);
-    if (s->lfd >= 0) { /* new clients are refused, not queued */
-        close(s->lfd);
-        s->lfd = -1;
-        if (s->unix_path) unlink(s->unix_path);
+    int64_t end = spore__now_ms() + (timeout_ms > 0 ? timeout_ms : 0);
+    if (s->lfd != SPORE__NO_SOCK) { /* new clients are refused, not queued */
+        spore__sock_close(s->lfd);
+        s->lfd = SPORE__NO_SOCK;
+        remove_unix(s);
     }
     s->shutting = 1;
     for (size_t i = 0; i < s->n_conns; i++) {
@@ -1110,10 +1103,10 @@ int spore_shutdown(spore_server *s, int timeout_ms) {
     }
     /* The first pass closes idle connections. */
     int64_t left = 0;
-    while (!atomic_load(&s->stop) && spore_poll(s, (int)left) == 0 &&
-           s->n_conns && (left = end - now_ms()) > 0) {
+    while (!spore__atomic_load(&s->stop) && spore_poll(s, (int)left) == 0 &&
+           s->n_conns && (left = end - spore__now_ms()) > 0) {
     }
-    atomic_store(&s->stop, 0);
+    spore__atomic_store(&s->stop, 0);
     return s->n_conns ? 1 : 0;
 }
 
@@ -1129,7 +1122,11 @@ int spore_route(spore_server *s, const char *method, const char *pattern,
     size_t plen = strlen(pattern);
     r->prefix = plen && pattern[plen - 1] == '*';
     r->plen = plen - (size_t)r->prefix;
-    r->pattern = strndup(pattern, r->plen);
+    r->pattern = malloc(r->plen + 1);
+    if (r->pattern) {
+        memcpy(r->pattern, pattern, r->plen);
+        r->pattern[r->plen] = '\0';
+    }
     r->method = method ? strdup(method) : NULL;
     if (!r->pattern || (method && !r->method)) {
         free(r->pattern);
@@ -1155,20 +1152,22 @@ void spore__unroute(spore_server *s, void *ud) {
     s->n_routes = n;
 }
 
-static int listen_tcp(spore_server *s) {
+static spore__sock listen_tcp(spore_server *s) {
     int fam = s->cfg.ipv6 ? AF_INET6 : AF_INET;
-    int fd = socket(fam, SOCK_STREAM, 0);
-    if (fd < 0) return -1;
-    int one = 1;
-    setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &one, sizeof one);
+    spore__sock fd = socket(fam, SOCK_STREAM, 0);
+    if (fd == SPORE__NO_SOCK) {
+        spore__sock_save_error();
+        return SPORE__NO_SOCK;
+    }
+    spore__sock_prepare_bind(fd);
     struct sockaddr_storage ss;
     memset(&ss, 0, sizeof ss);
     socklen_t sl;
     if (fam == AF_INET6) {
-        setsockopt(fd, IPPROTO_IPV6, IPV6_V6ONLY, &one, sizeof one);
+        spore__sock_enable(fd, IPPROTO_IPV6, IPV6_V6ONLY);
         struct sockaddr_in6 *a = (struct sockaddr_in6 *)&ss;
         a->sin6_family = AF_INET6;
-        a->sin6_addr = in6addr_loopback;
+        a->sin6_addr = loopback6();
         a->sin6_port = htons(s->cfg.port);
         sl = sizeof *a;
     } else {
@@ -1179,55 +1178,63 @@ static int listen_tcp(spore_server *s) {
         sl = sizeof *a;
     }
     if (bind(fd, (struct sockaddr *)&ss, sl) < 0 ||
-        getsockname(fd, (struct sockaddr *)&ss, &sl) < 0)
-        goto fail;
+        getsockname(fd, (struct sockaddr *)&ss, &sl) < 0) {
+        spore__sock_discard(fd);
+        return SPORE__NO_SOCK;
+    }
     s->port = ntohs(fam == AF_INET6 ? ((struct sockaddr_in6 *)&ss)->sin6_port
                                     : ((struct sockaddr_in *)&ss)->sin_port);
     return fd;
-fail:;
-    int e = errno;
-    close(fd);
-    errno = e;
-    return -1;
 }
 
-static int listen_unix(spore_server *s) {
+#ifdef SPORE__UNIX_SOCKETS
+static spore__sock listen_unix(spore_server *s) {
     struct sockaddr_un a;
     memset(&a, 0, sizeof a);
     a.sun_family = AF_UNIX;
     if (strlen(s->unix_path) >= sizeof a.sun_path) {
         errno = ENAMETOOLONG;
-        return -1;
+        return SPORE__NO_SOCK;
     }
     strcpy(a.sun_path, s->unix_path);
-    int fd = socket(AF_UNIX, SOCK_STREAM, 0);
-    if (fd < 0) return -1;
+    spore__sock fd = socket(AF_UNIX, SOCK_STREAM, 0);
+    if (fd == SPORE__NO_SOCK) return SPORE__NO_SOCK;
     struct stat st;
     if (lstat(s->unix_path, &st) == 0 && S_ISSOCK(st.st_mode)) {
         /* Replace a stale socket from an earlier run, not a live server's. */
         if (connect(fd, (struct sockaddr *)&a, sizeof a) == 0) {
-            close(fd);
+            spore__sock_close(fd);
             errno = EADDRINUSE;
-            return -1;
+            return SPORE__NO_SOCK;
         }
         if (errno == ECONNREFUSED) unlink(s->unix_path);
-        close(fd);
-        if ((fd = socket(AF_UNIX, SOCK_STREAM, 0)) < 0) return -1;
+        spore__sock_close(fd);
+        fd = socket(AF_UNIX, SOCK_STREAM, 0);
+        if (fd == SPORE__NO_SOCK) return SPORE__NO_SOCK;
     }
     if (bind(fd, (struct sockaddr *)&a, sizeof a) < 0 ||
         chmod(s->unix_path, 0600) < 0) {
-        int e = errno;
-        close(fd);
-        errno = e;
-        return -1;
+        spore__sock_discard(fd);
+        return SPORE__NO_SOCK;
     }
     return fd;
 }
+#else
+static spore__sock listen_unix(spore_server *s) {
+    (void)s;
+    errno = ENOTSUP;
+    return SPORE__NO_SOCK;
+}
+#endif
 
 spore_server *spore_new(const spore_config *cfg) {
     spore_server *s = calloc(1, sizeof *s);
     if (!s) return NULL;
-    s->lfd = s->wake[0] = s->wake[1] = -1;
+    if (spore__net_init() < 0) {
+        free(s);
+        return NULL;
+    }
+    s->lfd = s->wake[0] = s->wake[1] = SPORE__NO_SOCK;
     if (cfg) s->cfg = *cfg;
     spore_config *c = &s->cfg;
     if (!c->max_conns) c->max_conns = 64;
@@ -1241,11 +1248,13 @@ spore_server *spore_new(const spore_config *cfg) {
         goto fail;
     s->conns = calloc(c->max_conns, sizeof *s->conns);
     s->pfds = calloc(c->max_conns + 2, sizeof *s->pfds);
-    if (!s->conns || !s->pfds || pipe(s->wake) < 0) goto fail;
-    if (set_flags(s->wake[0]) < 0 || set_flags(s->wake[1]) < 0) goto fail;
+    if (!s->conns || !s->pfds || spore__wake_open(s->wake) < 0) goto fail;
     s->lfd = s->unix_path ? listen_unix(s) : listen_tcp(s);
-    if (s->lfd < 0 || listen(s->lfd, 128) < 0 || set_flags(s->lfd) < 0)
+    if (s->lfd == SPORE__NO_SOCK) goto fail;
+    if (listen(s->lfd, 128) < 0 || spore__sock_setup(s->lfd) < 0) {
+        spore__sock_save_error();
         goto fail;
+    }
     return s;
 fail:;
     int e = errno;
@@ -1257,12 +1266,11 @@ fail:;
 void spore_free(spore_server *s) {
     if (!s) return;
     for (size_t i = 0; i < s->n_conns; i++) conn_free(s, s->conns[i]);
-    if (s->lfd >= 0) {
-        close(s->lfd);
-        if (s->unix_path) unlink(s->unix_path);
+    if (s->lfd != SPORE__NO_SOCK) {
+        spore__sock_close(s->lfd);
+        remove_unix(s);
     }
-    if (s->wake[0] >= 0) close(s->wake[0]);
-    if (s->wake[1] >= 0) close(s->wake[1]);
+    spore__wake_close(s->wake);
     for (size_t i = 0; i < s->n_routes; i++) {
         free(s->routes[i].method);
         free(s->routes[i].pattern);
@@ -1273,6 +1281,7 @@ void spore_free(spore_server *s) {
     free(s->token);
     free(s->unix_path);
     free(s);
+    spore__net_done();
 }
 
 uint16_t spore_port(const spore_server *s) { return s->port; }

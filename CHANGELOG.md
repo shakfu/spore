@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- The core and `ws` modules build on Windows with MSVC. `spore_serve_dir()`, `spore_mime()`, `unix_path` (`ENOTSUP`), `llm`, `realtime` and the `spore` executable are not available there. `WSAPoll()` reports `POLLHUP` on every call after a client half-close, so on Windows the loop does not poll such a connection, and only a failed send shows that the client is gone. The listener uses `SO_EXCLUSIVEADDRUSE`, because `SO_REUSEADDR` on Windows lets another process take over the port. A project that vendors the sources now also needs `src/port.h`.
+
 - `SPORE_INSTALL` controls the install rules and defaults to on only when spore is the top-level project. Before, `make install` in a parent project also installed spore. A parent that relied on this must set it to `ON`.
 
 - The core and `ws` sources compile without `spore_llm.h` and `spore_realtime.h`, so a project can vendor only the files it uses. `src/internal.h` now includes module headers only under `SPORE_WITH_WS` and `SPORE_WITH_REALTIME`. A project that compiles `realtime.c` directly must define both.

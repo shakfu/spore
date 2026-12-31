@@ -4,10 +4,11 @@
  * Inbound frames are parsed on the loop thread, in place in the connection
  * buffer; outbound frames go through the response's thread-safe queue.
  */
+#include "port.h"
+
 #include "spore_ws.h"
 #include "internal.h"
 
-#include <stdatomic.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -20,14 +21,14 @@
 #define MAX_HEADER 14 /* 2 + 8-byte length + 4-byte mask */
 
 struct spore_ws {
-    atomic_int refs;       /* loop + caller */
+    spore__atomic refs;       /* loop + caller */
     spore_resp *resp;      /* own reference */
     spore_ws_config cfg;
     void *ud;
     /* Code of our queued close frame, 0 before. One atomic, so the code is
      * never seen unset once a close is. */
-    atomic_int close_code;
-    atomic_int ended;      /* spore_end() called */
+    spore__atomic close_code;
+    spore__atomic ended;      /* spore_end() called */
     /* loop thread only */
     int notified;
     int frag_type;         /* type of the message being reassembled, or 0 */
@@ -35,14 +36,14 @@ struct spore_ws {
 };
 
 static void unref(spore_ws *ws) {
-    if (atomic_fetch_sub(&ws->refs, 1) != 1) return;
+    if (spore__atomic_sub(&ws->refs, 1) != 1) return;
     spore__resp_release(ws->resp);
     spore_buf_free(&ws->frag);
     free(ws);
 }
 
 static void end_once(spore_ws *ws) {
-    if (!atomic_exchange(&ws->ended, 1)) spore_end(ws->resp);
+    if (!spore__atomic_exchange(&ws->ended, 1)) spore_end(ws->resp);
 }
 
 static int send_frame(spore_ws *ws, int op, const void *data, size_t len,
@@ -73,7 +74,7 @@ static int valid_close_code(int code) {
 
 int spore_ws_send(spore_ws *ws, int type, const void *data, size_t len) {
     if ((type != SPORE_WS_TEXT && type != SPORE_WS_BINARY) ||
-        atomic_load(&ws->close_code))
+        spore__atomic_load(&ws->close_code))
         return -1;
     return send_frame(ws, type == SPORE_WS_TEXT ? OP_TEXT : OP_BINARY, data,
                       len, 0);
@@ -82,12 +83,10 @@ int spore_ws_send(spore_ws *ws, int type, const void *data, size_t len) {
 int spore_ws_close(spore_ws *ws, int code, const char *reason) {
     size_t rl = reason ? strlen(reason) : 0;
     if (!valid_close_code(code) || rl > 123) return -1;
-    int none = 0;
-    if (!atomic_compare_exchange_strong(&ws->close_code, &none, code))
-        return -1;
+    if (!spore__atomic_cas(&ws->close_code, 0, code)) return -1;
     unsigned char p[125] = {(unsigned char)(code >> 8), (unsigned char)code};
     if (rl) memcpy(p + 2, reason, rl);
-    if (atomic_exchange(&ws->ended, 1)) return -1; /* connection gone */
+    if (spore__atomic_exchange(&ws->ended, 1)) return -1; /* connection gone */
     /* Frame and end in one step: no data frame can follow the close.
      * The loop closes TCP once the frame is flushed. */
     return send_frame(ws, OP_CLOSE, p, 2 + rl, 1);
@@ -96,7 +95,7 @@ int spore_ws_close(spore_ws *ws, int code, const char *reason) {
 size_t spore_ws_pending(spore_ws *ws) { return spore__pending(ws->resp); }
 
 void spore_ws_release(spore_ws *ws) {
-    if (!atomic_load(&ws->close_code)) spore_ws_close(ws, 1000, NULL);
+    if (!spore__atomic_load(&ws->close_code)) spore_ws_close(ws, 1000, NULL);
     unref(ws);
 }
 
@@ -150,7 +149,7 @@ static void on_close_frame(spore_ws *ws, const unsigned char *p, size_t len) {
 static long feed(void *ctx, char *data, size_t len) {
     spore_ws *ws = ctx;
     size_t off = 0;
-    while (!atomic_load(&ws->close_code)) {
+    while (!spore__atomic_load(&ws->close_code)) {
         const unsigned char *h = (const unsigned char *)data + off;
         size_t avail = len - off;
         if (avail < 2) break;
@@ -234,12 +233,12 @@ static long feed(void *ctx, char *data, size_t len) {
         }
     }
     /* Once closing, discard the rest: RFC 6455 ignores data after close. */
-    return atomic_load(&ws->close_code) ? (long)len : (long)off;
+    return spore__atomic_load(&ws->close_code) ? (long)len : (long)off;
 }
 
 static void drained(void *ctx) {
     spore_ws *ws = ctx;
-    if (!ws->notified && !atomic_load(&ws->close_code) && ws->cfg.on_drain)
+    if (!ws->notified && !spore__atomic_load(&ws->close_code) && ws->cfg.on_drain)
         ws->cfg.on_drain(ws, ws->ud);
 }
 
@@ -248,7 +247,7 @@ static void going_away(void *ctx) { spore_ws_close(ctx, 1001, NULL); }
 /* The connection is gone (or the server is being freed). */
 static void gone(void *ctx) {
     spore_ws *ws = ctx;
-    int code = atomic_load(&ws->close_code);
+    int code = spore__atomic_load(&ws->close_code);
     notify(ws, code ? code : 1006);
     end_once(ws);
     unref(ws);
@@ -316,7 +315,7 @@ spore_ws *spore_ws_accept(spore_req *req, spore_resp *resp,
     if (!ws->cfg.drain_at) ws->cfg.drain_at = 64u << 10;
     ws->ud = ud;
     ws->resp = resp;
-    atomic_init(&ws->refs, 2);
+    spore__atomic_init(&ws->refs, 2);
     spore__resp_retain(resp);
     spore__upgrade_hooks hooks = {feed, gone, ws, drained, going_away,
                                   ws->cfg.on_drain ? ws->cfg.drain_at : 0};
@@ -345,7 +344,7 @@ spore_ws *spore__ws_detached(const spore_ws_config *cfg, void *ud) {
     if (cfg) ws->cfg = *cfg;
     if (!ws->cfg.max_message) ws->cfg.max_message = 1u << 20;
     ws->ud = ud;
-    atomic_init(&ws->refs, 2);
+    spore__atomic_init(&ws->refs, 2);
     return ws;
 }
 

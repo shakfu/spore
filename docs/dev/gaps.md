@@ -13,7 +13,7 @@ Open issues found during the 0.1.0 work. Deliberate deviations from the RFCs are
 
 - **Static files are read whole.** `spore_serve_dir()` loads each file into memory. It suits UI assets, not large media. Fix: stream in chunks, or use `sendfile()`.
 
-- **No Windows support.** Porting needs `WSAPoll`, a socketpair in place of the self-pipe, and a peer-credential check for named pipes.
+- **Windows: core and `ws` only.** Not ported: Unix sockets, static files ([windows-static.md](windows-static.md)), `llm`, `realtime`, `backends/` and the `spore` executable. A client that disconnects while its reply is pending is noticed only at the next send.
 
 - **No conditional requests.** Static files get no `ETag` or `Last-Modified`, so `If-Range` always yields the whole file. Multiple ranges get the whole file.
 

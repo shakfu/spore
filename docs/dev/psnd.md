@@ -2,7 +2,7 @@
 
 psnd is a GPL-3.0 music editor. Its web UI (`--web`) uses mongoose, which is GPL-2.0-only or commercial, so the two licenses conflict. spore is MIT and could replace it. This document lists what spore needs first.
 
-Method: code reading of spore at `c44d7b7` and of psnd's `source/core/loki/host_web.c`. The macOS results below were run. Nothing here was compiled or run on Windows. Statements marked *inferred* need a test.
+Method: code reading of spore at `c44d7b7` and of psnd's `source/core/loki/host_web.c`. The macOS results below were run. On Windows, only `tests/win/probe_poll.c` was run, not spore. Statements marked *inferred* need a test.
 
 ## Summary
 
@@ -46,6 +46,8 @@ Port `server.c`, `ws.c` and the build. Leave out:
 
 Put the differences in one private header, `src/port.h`, over `#ifdef` blocks in `server.c`. The loop logic then stays identical on every platform. My estimate is 200-300 lines, mostly in that header.
 
+Written, unreleased: `src/port.h` holds both sides, and `server.c` and `ws.c` use it. The Unix-socket code stays in `server.c` under `#ifdef`. The "Done when" list below stays open until the CI job `windows` passes. Line numbers in this document refer to `c44d7b7`.
+
 ### Sockets and polling
 
 | POSIX in `server.c` | Windows | Note |
@@ -72,21 +74,24 @@ The cost: the port may stay unavailable after an exit while an accepted connecti
 
 This is the likeliest behaviour bug. `spore_poll()` closes a connection on `POLLHUP` when `POLLIN` was not requested (line 1074). After a client half-close, `c->eof` is set and `POLLIN` is no longer requested.
 
-The [`WSAPoll` page](https://learn.microsoft.com/en-us/windows/win32/api/winsock2/nf-winsock2-wsapoll) lists a graceful disconnect by the peer as a status it reports, and defines `POLLHUP` as "disconnected or aborted". So a half-close may raise `POLLHUP` again on each poll (*inferred*). Two failures follow:
+The [`WSAPoll` page](https://learn.microsoft.com/en-us/windows/win32/api/winsock2/nf-winsock2-wsapoll) lists a graceful disconnect by the peer as a status it reports, and defines `POLLHUP` as "disconnected or aborted". A half-close does raise `POLLHUP` again on each poll, even with no events requested. Two failures follow:
 
 1. A handler that replies later loses its connection before the reply is sent.
 2. If the close is merely suppressed, `WSAPoll` returns at once each time and the loop uses a full core.
 
-Suggested rule on Windows, once `c->eof` is set:
+Rule on Windows, whenever `POLLIN` is not requested (EOF seen, or input buffer full):
 
 - nothing to write: pass `INVALID_SOCKET` for that entry, so it is not polled;
-- something to write: request `POLLOUT`, ignore `POLLHUP`, and let `send()` report a dead peer.
+- something to write: request `POLLOUT`, ignore `POLLHUP`, and let `send()` report a dead peer;
+- `POLLHUP` without `POLLOUT` (a half-closed client that reads slowly): skip the entry and retry the send every 10 ms, since polling would return at once.
 
 `WSAPoll` ignores negative entries and sets their `revents` to `POLLNVAL`. `spore_poll()` tests only `POLLIN`, `POLLHUP` and `POLLERR`, so that is harmless. The same mechanism covers the unpolled listener at line 1036.
 
-`test_half_close_still_answered` does not cover this. Its handlers reply in the same loop pass. `test_half_closed_client_gets_whole_reply` in `test_llm.py` covers a delayed reply, but needs the `llm` module. Add a core-only test whose handler replies from another thread after the half-close, and run it on every platform.
+`test_half_close_still_answered` does not cover this. Its handlers reply in the same loop pass. `test_half_closed_client_gets_whole_reply` in `test_llm.py` covers a delayed reply, but needs the `llm` module. `test_late_reply_after_half_close` in `test_unit.c` covers it for the core, with an empty and a full input buffer. It also runs on Windows.
 
-`tests/win/probe_poll.c` checks this rule and the UDP wake-up below. CI runs it on Windows (job `windows-probe`). Read its result before starting the port.
+The rule must cover a full input buffer, not only `c->eof`. `WSAPoll` reports `POLLHUP` while data before the FIN is still unread, so line 1074 would close a connection whose client is waiting for a reply. The cost: a client that disconnects is noticed only when spore next writes, as on macOS.
+
+`tests/win/probe_poll.c` checks this rule and the UDP wake-up below. It passed in CI on 2026-12-31 (`windows-2025-vs2026` image, MSVC 19.52). `POLLOUT` gave the same `revents` for a half-closed and a reset peer, so only `send()` can tell them apart.
 
 #### Wake-up
 
@@ -94,7 +99,7 @@ Suggested rule on Windows, once `c->eof` is set:
 
 | Option | Assessment |
 |---|---|
-| UDP socket on `127.0.0.1:0`, connected to its own address | **Recommended.** One socket, few lines. A connected UDP socket receives only from its peer address, so other processes cannot wake the loop (*inferred*) |
+| UDP socket on `127.0.0.1:0`, connected to its own address | **Recommended.** One socket, few lines. A connected UDP socket receives only from its peer address, so other processes cannot wake the loop (confirmed by the probe) |
 | TCP pair through a temporary listener | Another process can connect first. The code must compare the peer's port with its own |
 
 `write(s->wake[1])` and `read(s->wake[0])` become `send()` and `recv()`. Behaviour is otherwise the same: a full buffer still guarantees a wake-up.

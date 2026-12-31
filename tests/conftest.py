@@ -1,7 +1,8 @@
 import os
-import resource
+import signal
 import socket
 import subprocess
+import sys
 import tempfile
 import time
 import weakref
@@ -10,6 +11,9 @@ from pathlib import Path
 import pytest
 
 SPORE = os.environ.get("SPORE_BIN", str(Path(__file__).parents[1] / "build" / "spore"))
+# Set when SPORE_BIN is tests/test_server.c, which stops through stdin and has
+# only the core and ws routes.
+IS_TEST_SERVER = "SPORE_TEST_SERVER" in os.environ
 # Modules compiled into this spore; tests for absent ones are skipped.
 MODULES = set(subprocess.run([SPORE, "modules"], capture_output=True, text=True).stdout.split())
 
@@ -18,13 +22,20 @@ def requires(module):
     return pytest.mark.skipif(module not in MODULES, reason=f"built without module '{module}'")
 
 
+full_server_only = pytest.mark.skipif(IS_TEST_SERVER, reason="needs the spore executable")
+posix_only = pytest.mark.skipif(sys.platform == "win32", reason="POSIX only")
+
+
 class Server:
     def __init__(self, *args, tmp_path=None, nofile=None):
         def limit():  # in the child only: the test process keeps its limit
+            import resource  # POSIX only
+
             resource.setrlimit(resource.RLIMIT_NOFILE, (nofile, nofile))
 
         self.proc = subprocess.Popen(
             [SPORE, "serve", "--port", "0", *args],
+            stdin=subprocess.PIPE if IS_TEST_SERVER else None,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             text=True,
@@ -51,8 +62,16 @@ class Server:
         s.settimeout(timeout)
         return s
 
+    def ask_stop(self):
+        """What SIGTERM does to `spore serve`; may be called again."""
+        if IS_TEST_SERVER:
+            self.proc.stdin.write(".")
+            self.proc.stdin.flush()
+        else:
+            self.proc.send_signal(signal.SIGTERM)
+
     def stop(self):
-        self.proc.terminate()
+        self.ask_stop()
         try:
             rc = self.proc.wait(timeout=5)
         except subprocess.TimeoutExpired:
