@@ -12,7 +12,11 @@ A minimal HTTP/1.1 server in C11 that only serves the local machine. It includes
 
 spore can only listen on loopback (`127.0.0.1` or `::1`) or on a Unix socket. There is no address parameter, so the listener cannot be bound elsewhere by configuration. A forwarder on the same host still exposes it: `ssh -L`, `socat` or a reverse proxy connects from loopback and passes the peer check. Then only the token authenticates remote clients. See [docs/dev/net-security.md](docs/dev/net-security.md).
 
-A local server's main attacker is a web page in the user's browser. So every request passes these checks before routing:
+## Security
+
+### Approach
+
+Binding to loopback stops remote hosts. It does not stop a web page in the user's browser, which is a local server's main attacker, or other users of the machine. So every request passes these checks before routing, and a handler cannot skip them:
 
 | Check | Blocks |
 |---|---|
@@ -37,6 +41,44 @@ Which transport to use:
 | Any client, single-user host, no forwarder | TCP without a token is acceptable. Any local process can connect |
 
 `spore token PATH` writes a random 32-byte key to `PATH` with mode `0600`. `spore serve --api-key-file PATH` reads it and prints `http://localhost:<port>/#token=<key>`. Browsers never send the fragment to a server, so it appears in no log or `Referer`. A page reads it and sends `Authorization: Bearer`. `--api-key KEY` also works, but other users can read `KEY` with `ps`.
+
+Not covered:
+
+- processes of the same user, which can read the token file and the server's memory;
+
+- what a handler does with a request: paths, commands and SQL built from input are the application's to check;
+
+- repeated token guesses, which are not limited. A random 32-byte token makes guessing impractical; a short one does not.
+
+To report a vulnerability, see [SECURITY.md](SECURITY.md).
+
+### Do
+
+- **Set a token on TCP** if other users share the machine, or if anything forwards to the port.
+
+- **Generate the token** with `spore token`, or from the system's random source.
+
+- **Set `origins_only` and list exact origins** when you know the UI's address.
+
+- **Use a Unix socket** for clients that are not browsers.
+
+- **Keep `GET` handlers free of side effects.** A link on any website can open a `GET` URL here: navigation is allowed and sends no `Origin`. Without a token, the handler runs.
+
+- **Check the token yourself on every sensitive route** if you leave `spore_config.token` unset. Compare in constant time, and check before `spore_ws_accept()`.
+
+### Don't
+
+- **Don't forward the port to a network without a token and TLS.** For one remote user, `ssh -L` provides the encryption.
+
+- **Don't rewrite `Host` to `localhost` in a proxy.** That disables the DNS rebinding check.
+
+- **Don't pass the key with `--api-key` on a shared machine.** Use `--api-key-file`.
+
+- **Don't put the token in a cookie.** Browsers send cookies to every port on `localhost`, so other local servers receive it.
+
+- **Don't put the token in a page's query string.** It can reach logs and the `Referer` header. Use the fragment, as `spore serve` does.
+
+- **Don't serve a directory that holds private files.** Names starting with `.` are refused, but symlinks are followed, also out of the directory.
 
 ### Behind a reverse proxy
 
@@ -76,6 +118,10 @@ spore serve --port 8080 --api-key-file ~/.spore-token \
 - **Use TCP, not the Unix socket.** nginx runs as another user, so the uid check rejects it.
 
 The configuration has not been run against nginx in this repository's tests.
+
+## Download
+
+[Releases](https://github.com/shakfu/spore/releases) have prebuilt archives for Linux (x64), macOS (arm64) and Windows (x64), from 0.3.0 on. Each holds the static library, the headers and a CMake package. Linux and macOS also get `bin/spore`, with every module but no engines: without them, chat and realtime answer from test backends. The Windows library has the core and `ws` only, and links with MSVC.
 
 ## Build and test
 
@@ -123,7 +169,15 @@ add_subdirectory(spore)          # or: find_package(spore 0.3 REQUIRED)
 target_link_libraries(app PRIVATE spore::spore)
 ```
 
-`spore::spore` carries `SPORE_WITH_WS`, `SPORE_WITH_LLM` and `SPORE_WITH_REALTIME` as compile definitions, so the application can `#ifdef` on the modules it was built with.
+`spore::spore` carries `SPORE_WITH_WS`, `SPORE_WITH_LLM` and `SPORE_WITH_REALTIME` as compile definitions, so the application can `#ifdef` on the modules it was built with. As a subproject, spore adds no install rules unless `SPORE_INSTALL` is on.
+
+To compile the core and `ws` into a project without CMake, copy these files:
+
+- from `src/`: `buf.c`, `http.c`, `json.c`, `server.c`, `sha1.c`, `ws.c`, `internal.h`, `port.h`, and `static.c` except on Windows;
+
+- from `include/`: `spore.h`, `spore_json.h`, `spore_ws.h`.
+
+They need C11 and no macros. Link pthreads, or `ws2_32` on Windows.
 
 ## Command line
 
@@ -180,6 +234,8 @@ Other pieces:
 
 - `spore_poll()` runs one iteration, for embedding in a host's own loop.
 
+- `spore_new()` copies the strings and lists in `spore_config`, so they may be temporary.
+
 - `spore_serve_dir()` serves static files.
 
 - `spore_json.h` provides an in-place JSON reader and escaping writers.
@@ -189,7 +245,7 @@ Other pieces:
 `spore_ws.h` is optional. With static linking, `ws.o` and `sha1.o` are linked only if it is used.
 
 ```c
-static void on_message(spore_ws *ws, int type, const char *data, size_t len, void *ud) {
+static void on_message(spore_ws *ws, int type, char *data, size_t len, void *ud) {
     spore_ws_send(ws, type, data, len);          /* echo */
 }
 static void on_close(spore_ws *ws, int code, void *ud) { spore_ws_release(ws); }

@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.21)
-project(spore VERSION 0.3.0 LANGUAGES C)
+project(spore VERSION 0.3.1 LANGUAGES C)
 
 # ---- options ---------------------------------------------------------------
 # The core (HTTP/1.1, access policy, static files, JSON) is always built.

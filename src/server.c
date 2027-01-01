@@ -81,6 +81,7 @@ struct spore_server {
     spore_config cfg;
     char *token;
     char *unix_path;
+    char **origins, **hosts; /* what cfg.origins and cfg.hosts point to */
     spore__sock lfd;
     spore__sock wake[2];
     spore__atomic wake_pending;
@@ -1227,6 +1228,22 @@ static spore__sock listen_unix(spore_server *s) {
 }
 #endif
 
+/* Copy a NULL-terminated list into one allocation: pointers, then strings. */
+static char **copy_list(const char *const *list) {
+    size_t n = 0, bytes = 0;
+    for (; list[n]; n++) bytes += strlen(list[n]) + 1;
+    char **copy = malloc((n + 1) * sizeof *copy + bytes);
+    if (!copy) return NULL;
+    char *p = (char *)(copy + n + 1);
+    for (size_t i = 0; i < n; i++) {
+        size_t len = strlen(list[i]) + 1;
+        copy[i] = memcpy(p, list[i], len);
+        p += len;
+    }
+    copy[n] = NULL;
+    return copy;
+}
+
 spore_server *spore_new(const spore_config *cfg) {
     spore_server *s = calloc(1, sizeof *s);
     if (!s) return NULL;
@@ -1244,8 +1261,12 @@ spore_server *spore_new(const spore_config *cfg) {
     if (!c->request_ms) c->request_ms = 30000;
     if (!c->max_pending) c->max_pending = 16u << 20;
     if ((c->token && !(s->token = strdup(c->token))) ||
-        (c->unix_path && !(s->unix_path = strdup(c->unix_path))))
+        (c->unix_path && !(s->unix_path = strdup(c->unix_path))) ||
+        (c->origins && !(s->origins = copy_list(c->origins))) ||
+        (c->hosts && !(s->hosts = copy_list(c->hosts))))
         goto fail;
+    c->origins = (const char *const *)s->origins;
+    c->hosts = (const char *const *)s->hosts;
     s->conns = calloc(c->max_conns, sizeof *s->conns);
     s->pfds = calloc(c->max_conns + 2, sizeof *s->pfds);
     if (!s->conns || !s->pfds || spore__wake_open(s->wake) < 0) goto fail;
@@ -1280,6 +1301,8 @@ void spore_free(spore_server *s) {
     free(s->pfds);
     free(s->token);
     free(s->unix_path);
+    free(s->origins);
+    free(s->hosts);
     free(s);
     spore__net_done();
 }

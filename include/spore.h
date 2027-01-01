@@ -16,7 +16,7 @@
 extern "C" {
 #endif
 
-#define SPORE_VERSION "0.3.0"
+#define SPORE_VERSION "0.3.1"
 #define SPORE_MAX_HEADERS 32
 
 typedef struct spore_server spore_server;
@@ -68,7 +68,8 @@ typedef struct {
     const char *reason;
 } spore_access;
 
-/* Zero fields take the default shown. */
+/* Zero fields take the default shown. spore_new() copies the strings and
+ * lists. */
 typedef struct {
     uint16_t port;              /* loopback TCP port; 0 picks a free one */
     int ipv6;                   /* bind ::1 instead of 127.0.0.1 */

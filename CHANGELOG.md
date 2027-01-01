@@ -1,5 +1,9 @@
 # Changelog
 
+## [0.3.1]
+
+- `spore_new()` copies `spore_config.origins` and `hosts`, as it already did `token` and `unix_path`. Before, it kept the caller's pointers, so lists that did not outlive the call were read after they were gone, and allowed origins got 403.
+
 ## [0.3.0]
 
 - The core and `ws` modules build on Windows with MSVC. `spore_serve_dir()`, `spore_mime()`, `unix_path` (`ENOTSUP`), `llm`, `realtime` and the `spore` executable are not available there. `WSAPoll()` reports `POLLHUP` on every call after a client half-close, so on Windows the loop does not poll such a connection, and only a failed send shows that the client is gone. The listener uses `SO_EXCLUSIVEADDRUSE`, because `SO_REUSEADDR` on Windows lets another process take over the port. A project that vendors the sources now also needs `src/port.h`.

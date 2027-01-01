@@ -9,13 +9,13 @@ Method: code reading of spore at `c44d7b7` and of psnd's `source/core/loki/host_
 | # | Change in spore | Needed for | Priority |
 |---|---|---|---|
 | 1 | Windows port of the core and `ws` modules | psnd's web UI on Windows | Required |
-| 2 | None: psnd keeps its own token check | Requiring the token on every request | None |
+| 2 | None: psnd keeps its own token check | Requiring the token on `/ws` | None |
 | 3 | Packaging fixes | Vendoring spore in psnd | Small |
 
 Decisions:
 
 - The web UI works on macOS, Linux and Windows. psnd switches in one release for all three.
-- Every request needs the token, including the page.
+- `/ws` and security-sensitive operations need the token. The page does not.
 
 Proposed, not decided: spore stays local-only, and psnd drops `--web-host`.
 
@@ -24,7 +24,7 @@ Proposed, not decided: spore stays local-only, and psnd drops `--web-host`.
 - Modules: core and `ws`. Not `llm` or `realtime`.
 - One thread. psnd calls `spore_poll(srv, 16)` from its editor loop.
 - One WebSocket client, `/ws`. The server sends a full screen snapshot after each event.
-- One embedded page and three embedded assets, to be merged into one page ([section 2](#token-on-every-request)). psnd removed its `/api/*` routes and `--web-root`, so it serves no files from disk.
+- One embedded page and three embedded assets, to be merged into one page ([section 2](#token-on-ws-only)). psnd removed its `/api/*` routes and `--web-root`, so it serves no files from disk.
 
 A test server with `/` and `/ws` ran on macOS under ASan and UBSan with no reports. 100 key events, each answered with a 600 KB message, took 23 ms in total. A 3 MB client message arrived whole with `max_message` set to 8 MiB.
 
@@ -178,24 +178,18 @@ Reasons specific to psnd:
 
 Behind a TLS proxy, spore's existing `hosts`, `origins` and `origins_only` settings are enough. psnd would need an option to pass the public name through.
 
-### Token on every request
+### Token on `/ws` only
 
-A browser cannot attach a header when it opens a page or loads `<script src>`. psnd therefore serves its page and xterm assets without a token today, and requires it only on `/ws`. The change is in psnd:
+The token protects `/ws` and any later route that can change something. `/` is open: the page is the same in every psnd binary and holds no secret. A browser also cannot attach a header when it opens a page.
 
-1. Inline the xterm JS and CSS into the embedded page. Two routes remain, `/` and `/ws`. The vendored files contain no `</script`, `</style` or `<!--`, so they need no escaping. `host_webview.cpp` already does this at run time; share that code.
-2. Require the token on both. The user opens `/?token=...`; the page already passes the token to `/ws?token=...`.
-3. Leave `spore_config.token` unset. Check the token in both handlers with `spore_query_get()`, before `spore_ws_accept()`. Keep the constant-time comparison.
+1. `/` serves one page with the xterm JS and CSS inlined, so no asset routes remain.
+2. psnd prints `http://localhost:PORT/#token=...`. The page reads the fragment and connects to `/ws?token=...`. The browser does not send the fragment to the server.
+3. Leave `spore_config.token` unset. Check the token in the `/ws` handler with `spore_query_get()`, before `spore_ws_accept()`. Keep the constant-time comparison.
 4. Set `origins` to `http://localhost:PORT` and `http://127.0.0.1:PORT`, and set `origins_only`. By default spore accepts any loopback origin, including other local servers.
-5. Send `Cache-Control: no-store` and `Referrer-Policy: no-referrer` with the page.
 
-The cost: the browser may keep the URL, with its token, in its history. The token changes each session, so it is useless after psnd exits.
+The Host check still applies to `/`. The browser may keep the URL, with its token, in its history. The token changes each session, so it is useless after psnd exits.
 
-Alternatives:
-
-- **Exchange the token for a cookie.** The browser would send the cookie to every server on `localhost`, because cookies ignore the port. It is needed only if the page loads separate files.
-- **A public page that reads `#token=`.** The fragment is never sent to the server, but the page itself is then unprotected.
-
-Tests in psnd: `/` and `/ws` without a token, or with a wrong one, are refused; `/ws` with a valid token and a foreign `Origin` is refused.
+Tests in psnd: `/` without a token is served; `/ws` without a token, or with a wrong one, is refused; `/ws` with a valid token and a foreign `Origin` is refused.
 
 ### Separate bug: `spore serve` cannot load a page when a token is set
 
@@ -241,7 +235,7 @@ It also brings back work the constraint avoids: TLS, limits per client address, 
 ## Order
 
 1. spore: tag a release with section 1 and the packaging changes, both done.
-2. psnd: move to spore on a branch. Development on macOS and Linux can start now, against v0.3.0.
+2. psnd: move to spore on a branch. Development on macOS and Linux can start now, against v0.3.1.
 3. psnd: test the branch on all three platforms, remove mongoose, and release.
 
 One release avoids a version without the web UI on Windows. The cost: any psnd release with the web UI before step 3 still contains mongoose, and the license conflict.

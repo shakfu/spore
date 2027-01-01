@@ -509,13 +509,15 @@ static ptrdiff_t recv_polling(spore_server *srv, spore__sock fd, char *buf,
     return n;
 }
 
-/* GET `path` on a fresh connection. Returns the status, or -1. */
-static int get_status(spore_server *srv, const char *path) {
+/* GET `path` on a fresh connection, with header lines `headers`. Returns the
+ * status, or -1. */
+static int get_status_with(spore_server *srv, const char *path,
+                           const char *headers) {
     spore__sock fd = dial(srv);
-    char req[128], resp[256];
+    char req[256], resp[256];
     int n = snprintf(req, sizeof req,
-                     "GET %s HTTP/1.1\r\nHost: localhost\r\n"
-                     "Connection: close\r\n\r\n", path);
+                     "GET %s HTTP/1.1\r\n%sConnection: close\r\n\r\n", path,
+                     headers);
     int status = -1;
     if (spore__sock_send(fd, req, (size_t)n) == n) {
         ptrdiff_t k = recv_polling(srv, fd, resp, sizeof resp - 1);
@@ -526,6 +528,32 @@ static int get_status(spore_server *srv, const char *path) {
     }
     spore__sock_close(fd);
     return status;
+}
+
+static int get_status(spore_server *srv, const char *path) {
+    return get_status_with(srv, path, "Host: localhost\r\n");
+}
+
+/* The caller's lists may be gone once spore_new() returns. */
+static void test_config_lists_are_copied(void) {
+    char a[] = "http://a.example", b[] = "http://b.example", h[] = "h.example";
+    const char *origins[] = {a, b, NULL}, *hosts[] = {h, NULL};
+    spore_server *srv = spore_new(&(spore_config){
+        .origins = origins, .origins_only = 1, .hosts = hosts});
+    CHECK(srv != NULL);
+    if (!srv) return;
+    memset(a, 'x', sizeof a - 1);
+    memset(b, 'x', sizeof b - 1);
+    memset(h, 'x', sizeof h - 1);
+    origins[0] = hosts[0] = NULL;
+    char ok[] = "ok";
+    CHECK(spore_route(srv, "GET", "/", reply_ud, ok) == 0);
+    CHECK(get_status_with(srv, "/", "Host: h.example\r\n") == 200);
+    CHECK(get_status_with(srv, "/", "Host: localhost\r\nOrigin: http://a.example\r\n") == 200);
+    CHECK(get_status_with(srv, "/", "Host: localhost\r\nOrigin: http://b.example\r\n") == 200);
+    CHECK(get_status_with(srv, "/", "Host: localhost\r\nOrigin: http://c.example\r\n") == 403);
+    CHECK(get_status_with(srv, "/", "Host: xxxxxxxxx\r\n") == 403);
+    spore_free(srv);
 }
 
 static void test_unroute(void) {
@@ -672,6 +700,7 @@ int main(void) {
     test_parse_head();
     test_dechunk();
     test_unroute();
+    test_config_lists_are_copied();
 #ifndef _WIN32
     test_serve_dir_routes();
 #endif
