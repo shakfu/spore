@@ -2,7 +2,7 @@
 
 psnd is a GPL-3.0 music editor. Its web UI (`--web`) uses mongoose, which is GPL-2.0-only or commercial, so the two licenses conflict. spore is MIT and could replace it. This document lists what spore needs first.
 
-Method: code reading of spore at `c44d7b7` and of psnd's `source/core/loki/host_web.c`. The macOS results below were run. On Windows, only `tests/win/probe_poll.c` was run, not spore. Statements marked *inferred* need a test.
+Method: code reading of spore at `c44d7b7` and of psnd's `source/core/loki/host_web.c`. The macOS results below were run. The Windows port was tested in CI only. Statements marked *inferred* need a test.
 
 ## Summary
 
@@ -46,7 +46,7 @@ Port `server.c`, `ws.c` and the build. Leave out:
 
 Put the differences in one private header, `src/port.h`, over `#ifdef` blocks in `server.c`. The loop logic then stays identical on every platform. My estimate is 200-300 lines, mostly in that header.
 
-Written, unreleased: `src/port.h` holds both sides, and `server.c` and `ws.c` use it. The Unix-socket code stays in `server.c` under `#ifdef`. The "Done when" list below stays open until the CI job `windows` passes. Line numbers in this document refer to `c44d7b7`.
+Done in v0.3.0: `src/port.h` holds both sides, and `server.c` and `ws.c` use it. The Unix-socket code stays in `server.c` under `#ifdef`. Line numbers in this document refer to `c44d7b7`.
 
 ### Sockets and polling
 
@@ -58,7 +58,7 @@ Written, unreleased: `src/port.h` holds both sides, and `server.c` and `ws.c` us
 | `errno` set by `spore_new()` | map the WSA code to `errno` | The header documents `errno`. Callers need at least `EADDRINUSE` and `EACCES` |
 | `fcntl(O_NONBLOCK)` | `ioctlsocket(FIONBIO)` | |
 | `FD_CLOEXEC` | `SetHandleInformation(h, HANDLE_FLAG_INHERIT, 0)` | psnd starts child processes |
-| `send`/`recv` with `size_t` | length is `int` | Clamp `recv` to `INT_MAX` and `send` to 64 KiB: Winsock accepts one large non-blocking send whole, so stall timeouts would not see it |
+| `send`/`recv` with `size_t` | length is `int` | Clamp `recv` to `INT_MAX` and `send` to 64 KiB: Winsock accepts one large non-blocking send whole (32 MiB in the probe), so stall timeouts would not see it |
 | `shutdown(fd, SHUT_WR)` | `shutdown(fd, SD_SEND)` | |
 | `poll()` | `WSAPoll()` | See below |
 | `SIGPIPE` handling | none | |
@@ -147,12 +147,14 @@ The integration tests start the `spore` executable, which this scope leaves out.
 
 ### Done when
 
-- [ ] Core and `ws` build with MSVC without the experimental flag.
-- [ ] Unit tests and the HTTP, JSON and WebSocket replays pass on `windows-latest`.
-- [ ] HTTP and WebSocket integration tests pass, except those for Unix sockets, signals and static files.
-- [ ] A reply sent from another thread after a half-close arrives. CPU use stays near zero while waiting.
-- [ ] A second server on the same port fails with `EADDRINUSE` or `EACCES`.
-- [ ] A write from another thread wakes a blocked `spore_poll(srv, -1)`.
+All met in CI on 2026-12-31 (job `windows`).
+
+- [x] Core and `ws` build with MSVC without the experimental flag.
+- [x] Unit tests and the HTTP, JSON and WebSocket replays pass on `windows-latest`.
+- [x] HTTP and WebSocket integration tests pass, except those for Unix sockets, signals and static files.
+- [x] A reply sent from another thread after a half-close arrives. CPU use stays near zero while waiting.
+- [x] A second server on the same port fails with `EADDRINUSE` or `EACCES`.
+- [x] A write from another thread wakes a blocked `spore_poll(srv, -1)`.
 
 ## 2. Network access
 
@@ -230,16 +232,16 @@ It also brings back work the constraint avoids: TLS, limits per client address, 
 
 ## 3. Packaging
 
-- **Install rules (done, unreleased).** `SPORE_INSTALL` defaults to off in a subproject, so `make install` in psnd does not install spore.
-- **CMake version.** spore requires 3.21 and psnd requires 3.18. psnd can raise its minimum or compile the core and `ws` sources directly (seven files, or six without `static.c`), as it does with mongoose.
-- **Headers (done, unreleased).** The core and `ws` sources need only `spore.h`, `spore_json.h` and `spore_ws.h`. No macro is needed to compile them directly.
+- **Install rules (done in v0.3.0).** `SPORE_INSTALL` defaults to off in a subproject, so `make install` in psnd does not install spore.
+- **CMake version.** spore requires 3.21 and psnd requires 3.18. psnd can raise its minimum or compile the core and `ws` sources directly (seven files, or six without `static.c`, plus `internal.h` and `port.h`), as it does with mongoose.
+- **Headers (done in v0.3.0).** The core and `ws` sources need only `spore.h`, `spore_json.h` and `spore_ws.h`. No macro is needed to compile them directly.
 - **Random bytes.** psnd gets its token from mongoose's `mg_random()`. `spore token` reads `/dev/urandom` in `examples/spore.c`, outside the library. A `spore_random(void *buf, size_t len)` that fails without a secure source would serve both. On Windows it would call `BCryptGenRandom()`. This is optional; psnd can write its own.
 - **Release.** psnd should vendor a tagged version, since the API may change in any 0.x release.
 
 ## Order
 
-1. spore: section 1 and the packaging changes. Tag a release.
-2. psnd: move to spore on a branch. Development on macOS and Linux can start now, against v0.2.0.
+1. spore: tag a release with section 1 and the packaging changes, both done.
+2. psnd: move to spore on a branch. Development on macOS and Linux can start now, against v0.3.0.
 3. psnd: test the branch on all three platforms, remove mongoose, and release.
 
 One release avoids a version without the web UI on Windows. The cost: any psnd release with the web UI before step 3 still contains mongoose, and the license conflict.

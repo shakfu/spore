@@ -4,9 +4,9 @@ A minimal HTTP/1.1 server in C11 that only serves the local machine. It includes
 
 - MIT licensed, written from public specifications. See [PROVENANCE.md](PROVENANCE.md).
 
-- POSIX only (Linux, macOS, BSD). No dependencies beyond libc and pthreads.
+- Linux, macOS and BSD. On Windows (MSVC), the core and `ws` only, without static files and Unix sockets. No dependencies beyond libc and pthreads, or Winsock.
 
-- 5,400 lines of C in `src/` (2,200 in the core) plus 490 lines of headers. The `spore` executable has 105 KB of code with every module (41 KB core only, `MinSizeRel`) and runs in 2 MB RSS.
+- 6,100 lines of C in `src/` (2,800 in the core) plus 500 lines of headers. The `spore` executable has 105 KB of code with every module (41 KB core only, `MinSizeRel`) and runs in 2 MB RSS.
 
 ## Scope
 
@@ -114,10 +114,12 @@ cmake --build build && ctest --test-dir build
 
 Other options: `SPORE_SANITIZE` (for example `address,undefined`), `SPORE_FUZZ`, `SPORE_LLAMA_DIR`, and `SPORE_BUILD_TESTS` / `SPORE_BUILD_EXAMPLES` / `SPORE_INSTALL`. The last three default to on only when spore is the top-level project.
 
+On Windows, run `cmake` directly, without the `Makefile`. `SPORE_LLM`, `SPORE_REALTIME` and `SPORE_BUILD_EXAMPLES` default to off there and cannot be turned on. `spore_new()` fails with `ENOTSUP` if `unix_path` is set.
+
 To use spore from another CMake project, vendor it or install it:
 
 ```cmake
-add_subdirectory(spore)          # or: find_package(spore 0.2 REQUIRED)
+add_subdirectory(spore)          # or: find_package(spore 0.3 REQUIRED)
 target_link_libraries(app PRIVATE spore::spore)
 ```
 

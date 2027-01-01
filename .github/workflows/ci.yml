@@ -18,6 +18,13 @@ jobs:
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v6
       - run: make test
+      # Library, headers, CMake package and the spore executable.
+      - run: make install PREFIX=dist && mkdir dist/bin && cp build/spore dist/bin/ && cp LICENSE dist/
+      - uses: actions/upload-artifact@v4
+        with:
+          name: spore-${{ runner.os }}-${{ runner.arch }}
+          path: dist
+          if-no-files-found: error
       - run: make asan
       # TSan needs setarch -R for its shadow mapping; Linux only here.
       - if: runner.os == 'Linux'
@@ -38,6 +45,14 @@ jobs:
       - run: cmake -S . -B build
       - run: cmake --build build --config RelWithDebInfo
       - run: ctest --test-dir build -C RelWithDebInfo --output-on-failure
+      # Library, headers and CMake package; the executable is not ported.
+      - run: cmake --install build --config RelWithDebInfo --prefix dist
+      - run: cp LICENSE dist/
+      - uses: actions/upload-artifact@v4
+        with:
+          name: spore-${{ runner.os }}-${{ runner.arch }}
+          path: dist
+          if-no-files-found: error
 
   fuzz:
     runs-on: ubuntu-latest
