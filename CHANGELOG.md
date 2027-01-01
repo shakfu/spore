@@ -1,8 +1,22 @@
 # Changelog
 
-## Unreleased
+## [0.4.0]
 
 - `spore serve --public-path` serves the `--path` files without the key. Before, a page that reads `#token=` could not load, because the token was checked before routing and a browser cannot attach it when it opens a URL. This is a flag, not the default: `--path` may hold private files, and the key protected them until now. With a key and no flag, `serve` prints a hint. The library call is `spore_route_public()`.
+
+- `spore_random()` fills a buffer from the system's secure generator, or fails. An embedder needs it to make a token, and `spore token` had the only copy, for POSIX. On Windows it uses `rand_s()` instead of `BCryptGenRandom()`, which would add `bcrypt` to the libraries to link.
+
+- `spore serve` reads its key from `LLAMA_API_KEY` when neither `--api-key` nor `--api-key-file` is given. A parent process can then pass a key that `ps` does not show to other users. The name is llama-server's. An empty or malformed value exits with status 2, so a parent's mistake does not start a server without a key. **A server started with this variable already set now requires the key.**
+
+- `spore serve --api-key ""` exits with status 2. Before, an unset variable in a script, as in `--api-key "$KEY"`, started a server whose key was empty.
+
+- `spore_serve_dir()` sends an `ETag` and honours `If-None-Match` (304) and `If-Range`. The tag comes from the file's size and change time, not its modification time, which tools such as `cp -p` and `rsync` set back. There is no `Last-Modified`: browsers derive a cache lifetime from it, and would show an old UI after an update.
+
+- The install includes `spore.pc` for pkg-config, for builds that do not use CMake. Its paths are relative to the file, so it works from an unpacked release archive.
+
+- Realtime: a VAD turn with an empty transcript gets no response. Before, noise that triggered the VAD ended in a response with status `failed`. The response to a VAD turn is now created after transcription, so `response.created` arrives later and `response.cancel` during transcription reports no active response. A turn whose transcription fails still gets a `failed` response.
+
+- `backends/llama`: with `--embedding` and no `-c`, an input may have as many tokens as the model's training context, up to 8192. Before, the limit was 512 for every model. The cap bounds memory: the buffers of a model with a 40960-token context take 5.4 GiB without it and 1.1 GiB with it. A model with an 8192-token context now uses 450 MiB instead of 21 MiB; `-c 512` restores the old size.
 
 ## [0.3.1]
 

@@ -64,6 +64,7 @@ typedef struct job {
     char *item_id;
     int16_t *pcm;         /* J_TRANSCRIBE */
     size_t n;
+    int respond;          /* answer this turn once it is transcribed */
     response *r;          /* J_RESPOND */
 } job;
 
@@ -118,7 +119,6 @@ typedef struct spore__rt_sess {
     size_t n_items, cap_items;
     job *head, *tail;
     response *active;     /* queued or running response */
-    int respond_next;     /* a VAD turn ended while `active` was set */
     size_t queued;        /* samples in transcription jobs; with `len`, at most max_input */
 } session;
 
@@ -424,7 +424,8 @@ static void cancel_active(session *s, const char *reason) {
 }
 
 /* Turn buffered samples [from, to) into a committed user audio item. */
-static void commit(session *s, uint64_t from, uint64_t to, char *item_id) {
+static void commit(session *s, uint64_t from, uint64_t to, char *item_id,
+                   int respond) {
     size_t n = (size_t)(to - from);
     item *it = calloc(1, sizeof *it);
     job *j = calloc(1, sizeof *j);
@@ -466,6 +467,7 @@ static void commit(session *s, uint64_t from, uint64_t to, char *item_id) {
     j->item_id = jid;
     j->pcm = pcm;
     j->n = n;
+    j->respond = respond;
     s->queued += n;
     push_job(s, j);
 }
@@ -531,9 +533,7 @@ static void vad(session *s) {
                 s->len -= skip;
                 s->base = s->speech_start;
             }
-            commit(s, s->base, end, id);
-            if (c->create_response && start_response(s, c->audio, NULL, c->max_tokens))
-                s->respond_next = s->active != NULL; /* answer it once `active` is done */
+            commit(s, s->base, end, id, c->create_response);
         }
     }
     /* While silent, keep only what a future prefix could need. */
@@ -724,7 +724,7 @@ static void on_commit(ctx *c) {
     s->onset = 0;
     s->vad_pos = s->total;
     if (!id) ERR("server_error", "out of memory", NULL);
-    commit(s, s->base, s->total, id);
+    commit(s, s->base, s->total, id, 0);
 }
 
 static void on_clear(ctx *c) {
@@ -1002,6 +1002,15 @@ static void on_message(spore_ws *ws, int type, char *data, size_t len,
 
 /* ---- worker: transcription -------------------------------------------------- */
 
+/* Whether a VAD turn still wants a response of its own. `active` can only be
+ * queued behind this job here, so it answers this turn too. */
+static int unanswered(const session *s) {
+    if (s->active || (s->speaking && s->cfg.interrupt_response)) return 0;
+    for (const job *q = s->head; q; q = q->next)
+        if (q->kind == J_TRANSCRIBE && q->respond) return 0; /* a newer turn */
+    return 1;
+}
+
 static void run_transcribe(session *s, job *j) {
     const spore_rt_backend *be = &s->rt->be;
     spore_buf text = {0};
@@ -1042,6 +1051,10 @@ static void run_transcribe(session *s, job *j) {
         }
         ev_send(s, &b);
     }
+    /* Noise gives an empty transcript and no response. A failed
+     * transcription still gets one, which reports the failure. */
+    if (j->respond && i >= 0 && (!ok || text.len) && unanswered(s))
+        start_response(s, s->cfg.audio, NULL, s->cfg.max_tokens);
     pthread_mutex_unlock(&s->mu);
     spore_buf_free(&text);
 }
@@ -1485,10 +1498,6 @@ static void run_response(session *s, response *r) {
     }
     send_response_event(s, "response.done", r, status, dtype, reason, g.it, &usage);
     s->active = NULL;
-    if (s->respond_next) {
-        s->respond_next = 0;
-        start_response(s, s->cfg.audio, NULL, s->cfg.max_tokens);
-    }
     pthread_mutex_unlock(&s->mu);
     spore_buf_free(&g.text);
     spore_buf_free(&g.raw);

@@ -8,11 +8,13 @@ Detail and rationale for each item are in [docs/dev/gaps.md](docs/dev/gaps.md). 
 
 - [x] Run the Autobahn WebSocket testsuite against `/ws/echo`.
 
-- [ ] Decide which user group is primary: C embedders, llama-server replacement users, or local voice-assistant builders. The order of the items below depends on it.
+- [x] Decide which user group is primary: C embedders.
 
-- [ ] Realtime: stop failing empty-transcript turns. A noise-triggered VAD turn (empty whisper transcript), or a response with no messages, ends with `status: "failed"` (`unheard()`, `run_response`). OpenAI defines no status for this. Its one documented no-speech path, `idle_timeout_ms`, generates a normal response. Prefer sending no `response.*` events after an empty transcript, as with `create_response: false`.
+- [x] Realtime: send no `response.*` events for a VAD turn with an empty transcript.
 
-- [ ] `backends/llama`: with `n_ctx = 0` (the training context), embedding `n_batch` stays 512, so `embed()` refuses longer inputs. Use `llama_model_n_ctx_train()`. Needs `make test-engines` with an embedding model such as nomic-embed (8k context).
+- [x] `backends/llama`: with `n_ctx = 0`, accept embedding inputs over 512 tokens.
+
+- [ ] `make engines` on macOS: link `libggml-metal.a`, `libggml-blas.a` and their frameworks, and find Homebrew's `libomp`. CMake stops at `find_package(OpenMP)` now, so `make test-engines` does not run there.
 
 - [ ] Model-based VAD (Silero, which whisper.cpp ships) in place of the energy detector. Noise above the threshold starts turns. `semantic_vad` maps `eagerness` onto silence lengths only.
 
@@ -24,7 +26,7 @@ Detail and rationale for each item are in [docs/dev/gaps.md](docs/dev/gaps.md). 
 
 - [x] Fuzz target for the connection state machine: drive `spore_poll()` over a socketpair with fuzzed byte streams and split points.
 
-- [ ] Test half-close and `POLLHUP` handling on macOS; POSIX makes `POLLHUP` exclusive with `POLLOUT`, but macOS may raise it on a half-close alone.
+- [x] Test half-close and `POLLHUP` handling on macOS and Windows (`test_late_reply_after_half_close`).
 
 - [x] Realtime: strip `<think>` blocks before TTS, so a thinking model's reasoning is not spoken.
 
@@ -43,9 +45,11 @@ Detail and rationale for each item are in [docs/dev/gaps.md](docs/dev/gaps.md). 
 
 - [ ] Direct fuzz targets, with round-trip properties, for `spore__dechunk`, `spore_url_decode`, `byte_range` (`static.c`), `spore__base64_decode` and `spore__resample`. They are now reached only through `fuzz_conn` and `fuzz_rt`.
 
-- [ ] (net) Token from an environment variable or an inherited fd for `spore serve`, for a parent that spawns it. llama-server reads `LLAMA_API_KEY` (check its README).
+- [x] (net) Token from the environment for `spore serve`, for a parent that spawns it.
 
-- [ ] Shared library and a pkg-config file, for non-CMake consumers such as Python, Rust or Go FFI. Only `libspore.a` and a CMake package are installed now.
+- [x] A pkg-config file, for builds without CMake.
+
+- [ ] Shared library, for Python, Rust or Go FFI. `BUILD_SHARED_LIBS=ON` is untested, and no symbol is hidden.
 
 - [ ] Measure voice latency while chat traffic runs on the same server. The realtime pipeline and `/v1/chat/completions` share `spore_llama`'s single mutex, so a voice turn waits for unrelated generations.
 
@@ -59,11 +63,15 @@ Detail and rationale for each item are in [docs/dev/gaps.md](docs/dev/gaps.md). 
 
 - [ ] Server-initiated WebSocket pings, to detect hung (not dead) local clients.
 
-- [ ] Stream static files instead of reading them whole; add `ETag`.
+- [x] `ETag` and conditional requests for static files.
+
+- [ ] Stream static files instead of reading them whole.
 
 - [ ] Print embeddings at float32 precision (`%.9g`).
 
-- [ ] Windows port.
+- [x] Windows port of the core and `ws`.
+
+- [ ] Windows: static files ([windows-static.md](docs/dev/windows-static.md)), then `llm` and the executable.
 
 - [ ] (net) Document the Docker setup: a Unix socket in a mounted volume, or `--network host`.
 

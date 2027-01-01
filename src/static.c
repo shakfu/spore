@@ -1,7 +1,13 @@
 /* Static files from a directory.
  * SPDX-License-Identifier: MIT */
+#ifdef __APPLE__
+#define _DARWIN_C_SOURCE
+#define CTIM st_ctimespec
+#else
 #define _POSIX_C_SOURCE 200809L
-#include "spore.h"
+#define CTIM st_ctim
+#endif
+#include "internal.h"
 
 #include <fcntl.h>
 #include <limits.h>
@@ -151,11 +157,25 @@ static int serve(spore_req *req, spore_resp *resp, const char *root) {
         close(fd);
         return 404;
     }
+    /* No Last-Modified: browsers derive a lifetime from it and would reuse a
+     * changed file without asking. */
+    char weak[64]; /* W/"size-ctime"; ctime because tools can set mtime back */
+    snprintf(weak, sizeof weak, "W/\"%llx-%llx-%lx\"", (unsigned long long)st.st_size,
+             (unsigned long long)st.CTIM.tv_sec, (unsigned long)st.CTIM.tv_nsec);
+    const char *tag = weak + 2;
+    spore_set_header(resp, "ETag", tag);
+    spore_str inm = spore_header_get(req, "If-None-Match");
+    if (spore__has_token(inm, tag) || spore__has_token(inm, weak) ||
+        spore__has_token(inm, "*")) {
+        close(fd);
+        spore_reply(resp, 304, NULL, NULL, 0);
+        return 0;
+    }
     long long first = 0, last = (long long)st.st_size - 1;
     int status = 200;
     spore_str rh = spore_header_get(req, "Range");
-    /* Without validators an If-Range cannot be confirmed: send it all. */
-    int rk = rh.ptr && !spore_header_get(req, "If-Range").ptr
+    spore_str ir = spore_header_get(req, "If-Range"); /* a date never matches */
+    int rk = rh.ptr && (!ir.ptr || spore_str_eq(ir, tag))
                  ? byte_range(rh, (long long)st.st_size, &first, &last)
                  : 0;
     char cr[96];

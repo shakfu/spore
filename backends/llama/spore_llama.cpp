@@ -323,8 +323,10 @@ extern "C" spore_llm_backend *spore_llama_new(const spore_llama_config *cfg) {
         cp.kv_unified = true;
         if (cfg->embedding) {
             cp.embeddings = true;
-            // Non-causal models need the whole input in one micro-batch.
-            cp.n_batch = cp.n_ubatch = cp.n_ctx ? cp.n_ctx : 512;
+            // Non-causal models need the whole input in one micro-batch. Its
+            // buffers grow with the square of its size, so the default is capped.
+            const int train = llama_model_n_ctx_train(b->model);
+            cp.n_batch = cp.n_ubatch = cp.n_ctx ? cp.n_ctx : (uint32_t)std::min(train, 8192);
         }
         b->ctx = llama_init_from_model(b->model, cp);
         if (!b->ctx) throw 0;

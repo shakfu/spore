@@ -32,6 +32,7 @@ As a second check, open the file, call `GetFinalPathNameByHandleW()`, and compar
 - Open with `_O_BINARY | _O_NOINHERIT`. Without `_O_BINARY`, CRLF is translated and the byte count no longer matches `Content-Length`.
 - Use `_stat64`/`_fstat64`. Plain `stat` has a 32-bit size by default.
 - Replace `pread()` with one `_lseeki64()` and then `_read()`. The descriptor is private to the call.
+- Build the `ETag` from `GetFileInformationByHandleEx()` and its `ChangeTime`. On Windows, `st_ctime` is the creation time, so the tag would not change after an edit.
 - Define `PATH_MAX`, `S_ISDIR` and `S_ISREG`, which MSVC does not provide.
 
 ## Done when

@@ -1,0 +1,9 @@
+libdir=${pcfiledir}/..
+includedir=${pcfiledir}/@pc_includedir@
+
+Name: spore
+Description: Local-only HTTP/1.1 and WebSocket server library
+URL: https://github.com/shakfu/spore
+Version: @PROJECT_VERSION@
+Libs: -L${libdir} -lspore @pc_libs@
+Cflags: -I${includedir}@pc_defs@

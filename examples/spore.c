@@ -15,7 +15,6 @@
 #endif
 
 #include <errno.h>
-#include <fcntl.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -115,14 +114,12 @@ static int cmd_modules(int argc, char **argv) {
 static int write_token_file(const char *path) {
     unsigned char r[32];
     char out[65];
-    int fd = open("/dev/urandom", O_RDONLY | O_CLOEXEC);
-    ssize_t n = fd < 0 ? -1 : read(fd, r, sizeof r);
-    if (fd >= 0) close(fd);
-    if (n != (ssize_t)sizeof r) return -1;
+    if (spore_random(r, sizeof r)) return -1;
     for (size_t i = 0; i < sizeof r; i++) snprintf(out + 2 * i, 3, "%02x", r[i]);
     char tmp[4096];
     if (snprintf(tmp, sizeof tmp, "%s.XXXXXX", path) >= (int)sizeof tmp) return -1;
-    if ((fd = mkstemp(tmp)) < 0) return -1; /* mode 0600 */
+    int fd = mkstemp(tmp); /* mode 0600 */
+    if (fd < 0) return -1;
     int ok = write(fd, out, 64) == 64 && write(fd, "\n", 1) == 1;
     ok = close(fd) == 0 && ok && rename(tmp, path) == 0;
     if (!ok) unlink(tmp);

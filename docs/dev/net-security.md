@@ -87,7 +87,7 @@ On a single-user host with no forwarder, a TCP token covers two rows: sandboxed 
 | Client | Delivery |
 |---|---|
 | Embedder running spore in-process | It generates the token and already holds it |
-| Parent that spawns `spored` | Environment variable or inherited fd |
+| Parent that spawns `spore serve` | Environment variable `LLAMA_API_KEY` |
 | Separate process, same host | A mode `0600` token file |
 | Browser | A URL with the token in the fragment, printed to the terminal |
 

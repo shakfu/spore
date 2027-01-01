@@ -40,7 +40,7 @@ Which transport to use:
 | Anything behind a forwarder or proxy | TCP with a token |
 | Any client, single-user host, no forwarder | TCP without a token is acceptable. Any local process can connect |
 
-`spore token PATH` writes a random 32-byte key to `PATH` with mode `0600`. `spore serve --api-key-file PATH` reads it and prints `http://localhost:<port>/#token=<key>`. Browsers never send the fragment to a server, so it appears in no log or `Referer`. A page reads it and sends `Authorization: Bearer`. To serve such a page with `--path`, add `--public-path`: it serves every file there without the key, and anyone who can connect can read them. `--api-key KEY` also works, but other users can read `KEY` with `ps`.
+`spore token PATH` writes a random 32-byte key to `PATH` with mode `0600`. `spore serve --api-key-file PATH` reads it and prints `http://localhost:<port>/#token=<key>`. Browsers never send the fragment to a server, so it appears in no log or `Referer`. A page reads it and sends `Authorization: Bearer`. To serve such a page with `--path`, add `--public-path`: it serves every file there without the key, and anyone who can connect can read them. `--api-key KEY` also works, but other users can read `KEY` with `ps`. A program that starts `spore serve` can pass the key in the environment variable `LLAMA_API_KEY`, which other users cannot read.
 
 Not covered:
 
@@ -56,7 +56,7 @@ To report a vulnerability, see [SECURITY.md](SECURITY.md).
 
 - **Set a token on TCP** if other users share the machine, or if anything forwards to the port.
 
-- **Generate the token** with `spore token`, or from the system's random source.
+- **Generate the token** with `spore token`, or with `spore_random()` in your own program.
 
 - **Set `origins_only` and list exact origins** when you know the UI's address.
 
@@ -72,7 +72,7 @@ To report a vulnerability, see [SECURITY.md](SECURITY.md).
 
 - **Don't rewrite `Host` to `localhost` in a proxy.** That disables the DNS rebinding check.
 
-- **Don't pass the key with `--api-key` on a shared machine.** Use `--api-key-file`.
+- **Don't pass the key with `--api-key` on a shared machine.** Use `--api-key-file` or `LLAMA_API_KEY`.
 
 - **Don't put the token in a cookie.** Browsers send cookies to every port on `localhost`, so other local servers receive it.
 
@@ -121,7 +121,7 @@ The configuration has not been run against nginx in this repository's tests.
 
 ## Download
 
-[Releases](https://github.com/shakfu/spore/releases) have prebuilt archives for Linux (x64), macOS (arm64) and Windows (x64), from 0.3.0 on. Each holds the static library, the headers and a CMake package. Linux and macOS also get `bin/spore`, with every module but no engines: without them, chat and realtime answer from test backends. The Windows library has the core and `ws` only, and links with MSVC.
+[Releases](https://github.com/shakfu/spore/releases) have prebuilt archives for Linux (x64), macOS (arm64) and Windows (x64), from 0.3.0 on. Each holds the static library, the headers, a CMake package and, from 0.4.0 on, a pkg-config file. Linux and macOS also get `bin/spore`, with every module but no engines: without them, chat and realtime answer from test backends. The Windows library has the core and `ws` only, and links with MSVC.
 
 ## Build and test
 
@@ -148,7 +148,7 @@ make fuzz-run             # libFuzzer: HTTP, JSON, WebSocket, realtime events, c
 make autobahn             # Autobahn WebSocket testsuite against /ws/echo (Docker)
 make engines              # build/spore-engines with llama.cpp, whisper.cpp, OuteTTS (LLAMA_DIR, WHISPER_DIR)
 make test-engines         # end-to-end with real models (MODELS=dir, ASR_SAMPLE=wav)
-make install PREFIX=...   # headers, libspore.a, CMake package
+make install PREFIX=...   # headers, libspore.a, CMake package, spore.pc
 ```
 
 The same builds without the frontend:
@@ -165,11 +165,17 @@ On Windows, run `cmake` directly, without the `Makefile`. `SPORE_LLM`, `SPORE_RE
 To use spore from another CMake project, vendor it or install it:
 
 ```cmake
-add_subdirectory(spore)          # or: find_package(spore 0.3 REQUIRED)
+add_subdirectory(spore)          # or: find_package(spore 0.4 REQUIRED)
 target_link_libraries(app PRIVATE spore::spore)
 ```
 
 `spore::spore` carries `SPORE_WITH_WS`, `SPORE_WITH_LLM` and `SPORE_WITH_REALTIME` as compile definitions, so the application can `#ifdef` on the modules it was built with. As a subproject, spore adds no install rules unless `SPORE_INSTALL` is on.
+
+Other build systems can use the installed `spore.pc`, which carries the same definitions:
+
+```sh
+cc app.c $(pkg-config --cflags --libs spore)
+```
 
 To compile the core and `ws` into a project without CMake, copy these files:
 
@@ -236,7 +242,9 @@ Other pieces:
 
 - `spore_new()` copies the strings and lists in `spore_config`, so they may be temporary.
 
-- `spore_serve_dir()` serves static files.
+- `spore_serve_dir()` serves static files, with `Range`, `ETag` and `If-None-Match`.
+
+- `spore_random()` fills a buffer with secure random bytes, for a token.
 
 - `spore_route_public()` registers a route that needs no token, for a page that reads its token from the URL fragment.
 
@@ -304,7 +312,7 @@ Supported:
 
 - session updates;
 
-- `server_vad` turn detection, with an energy detector standing in for OpenAI's model-based VAD;
+- `server_vad` turn detection, with an energy detector standing in for OpenAI's model-based VAD. A turn with an empty transcript, such as noise, gets no response;
 
 - barge-in: speech during a response cancels it with `turn_detected`;
 

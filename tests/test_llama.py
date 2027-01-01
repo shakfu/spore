@@ -13,6 +13,7 @@ import pytest
 BIN = os.environ.get("SPORE_ENGINES_BIN")
 CHAT = os.environ.get("SPORE_CHAT_MODEL")
 EMBED = os.environ.get("SPORE_EMBED_MODEL")
+LONG_EMBED = os.environ.get("SPORE_LONG_EMBED_MODEL")  # over 1k tokens, e.g. nomic-embed
 
 pytestmark = pytest.mark.skipif(not BIN, reason="SPORE_ENGINES_BIN not set")
 
@@ -100,6 +101,17 @@ def test_embeddings_are_normalised_and_semantic(embed_port):
     assert abs(dot(v[0], v[0]) - 1) < 1e-3
     assert dot(v[0], v[1]) > dot(v[0], v[2])
     assert json.dumps(e.usage.model_dump())  # usage present
+
+
+@pytest.mark.skipif(not LONG_EMBED, reason="SPORE_LONG_EMBED_MODEL not set")
+def test_embedding_input_may_fill_the_training_context():
+    p, port = start("--model", LONG_EMBED, "--embedding")
+    try:
+        e = client(port).embeddings.create(model="m", input="word " * 1000)
+        assert e.usage.prompt_tokens > 512
+    finally:
+        p.terminate()
+        assert p.wait(timeout=10) == 0
 
 
 def test_prompt_cache_reuses_shared_prefix(chat_port):

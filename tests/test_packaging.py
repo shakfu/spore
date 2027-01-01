@@ -1,5 +1,7 @@
 """Embedding spore in another project: vendored sources, and as a subproject."""
 
+import os
+import re
 import shutil
 import subprocess
 from pathlib import Path
@@ -45,3 +47,33 @@ def test_subproject_installs_only_on_request(tmp_path, install):
     run("cmake", "--install", build, "--prefix", prefix)
     assert (prefix / "include" / "spore.h").exists() == bool(install)
     assert any(prefix.rglob("*spore*")) == bool(install)
+
+
+@pytest.mark.skipif(not (shutil.which("pkg-config") and shutil.which("cc")), reason="no pkg-config or cc")
+@pytest.mark.parametrize("libdir", ["lib", "lib/triplet"])
+def test_pkg_config_survives_moving_the_prefix(tmp_path, libdir):
+    build, prefix, moved = tmp_path / "build", tmp_path / "prefix", tmp_path / "moved"
+    run("cmake", "-S", ROOT, "-B", build, "-DSPORE_BUILD_TESTS=OFF", "-DSPORE_BUILD_EXAMPLES=OFF",
+        "-DSPORE_LLM=OFF", "-DSPORE_REALTIME=OFF", f"-DCMAKE_INSTALL_LIBDIR={libdir}")
+    run("cmake", "--build", build)
+    run("cmake", "--install", build, "--prefix", prefix)
+    prefix.rename(moved)
+
+    def pc(*args):
+        env = {**os.environ, "PKG_CONFIG_PATH": str(moved / libdir / "pkgconfig")}
+        return subprocess.run(["pkg-config", *args, "spore"], env=env, capture_output=True,
+                              text=True, check=True).stdout.split()
+
+    version = re.search(r'#define SPORE_VERSION "([^"]+)"', (ROOT / "include" / "spore.h").read_text())
+    assert pc("--modversion") == [version.group(1)]
+    main = tmp_path / "main.c"
+    main.write_text(
+        "#include <spore.h>\n"
+        "#if !defined(SPORE_WITH_WS) || defined(SPORE_WITH_LLM)\n"
+        "#error wrong modules\n"
+        "#endif\n"
+        "int main(void) { spore_server *s = spore_new(&(spore_config){.port = 0});\n"
+        "                 spore_free(s); return !s; }\n"
+    )
+    run("cc", main, *pc("--cflags", "--libs"), "-o", tmp_path / "main")
+    run(tmp_path / "main")

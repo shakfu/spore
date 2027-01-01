@@ -1326,3 +1326,5 @@ void spore_free(spore_server *s) {
 }
 
 uint16_t spore_port(const spore_server *s) { return s->port; }
+
+int spore_random(void *buf, size_t len) { return spore__random(buf, len); }

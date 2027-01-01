@@ -28,6 +28,16 @@ static long parse(const char *text, spore_req *req) {
     return spore__parse_head(text, strlen(text), 8192, &scan, req);
 }
 
+static void test_random(void) {
+    unsigned char a[300] = {0}, b[300] = {0};
+    static const unsigned char zero[16];
+    CHECK(spore_random(a, sizeof a - 1) == 0 && spore_random(b, sizeof b) == 0);
+    CHECK(memcmp(a, b, 16) != 0);
+    CHECK(memcmp(a + sizeof a - 1 - 16, zero, 16) != 0); /* filled to the end */
+    CHECK(a[sizeof a - 1] == 0);                         /* and not past it */
+    CHECK(spore_random(a, 0) == 0);
+}
+
 static void test_parse_head(void) {
     spore_req r;
     const char *ok = "GET /a/b?x=1&y=%20 HTTP/1.1\r\nHost: localhost\r\n"
@@ -329,11 +339,12 @@ static void test_rt_audio(void) {
     CHECK(pcm[0] == 0xFF && pcm[1] == 0x7F && pcm[2] == 0x00 && pcm[3] == 0x80);
 }
 
-static int asr_mode, n_generate; /* asr_mode: 0 fails, 1 returns "" */
+static int asr_mode, n_asr, n_generate; /* asr_mode: 0 fails, 1 returns "", 2 "hi" */
 
 static int asr_stub(void *self, const float *pcm, size_t n, spore_buf *out) {
     (void)self, (void)pcm, (void)n;
-    spore_buf_puts(out, "");
+    n_asr++;
+    spore_buf_puts(out, asr_mode == 2 ? "hi" : "");
     return asr_mode ? 0 : -1;
 }
 
@@ -421,6 +432,42 @@ static void test_rt_asr(void) {
         rt_event(s, audio_item, "");
         CHECK(rt_event(s, respond, "\"status\":\"failed\""));
         CHECK(n_generate == 0);
+        spore__rt_close(s);
+    }
+    spore_rt_free(rt);
+
+    /* VAD turns: noise gets no response at all; a failed transcription is
+     * reported; two turns waiting for the worker share one response; a turn
+     * followed by more speech waits for that to end. */
+    static const struct {
+        int mode, turns, tail, asr, generated;
+        const char *want;
+    } vad[] = {{1, 1, 0, 1, 0, NULL}, {0, 1, 0, 1, 0, "\"status\":\"failed\""},
+               {2, 1, 0, 1, 1, "\"status\":\"completed\""},
+               {2, 2, 0, 2, 1, "\"status\":\"completed\""},
+               {2, 1, 2400, 1, 0, NULL}};
+    rt = spore__rt_detached(&be, NULL);
+    for (size_t k = 0; k < sizeof vad / sizeof *vad; k++) {
+        s = rt ? spore__rt_open(rt) : NULL;
+        CHECK(s != NULL);
+        if (!s) break;
+        enum { TURN = 24000 }; /* 0.3 s of square wave, then silence */
+        size_t n = (size_t)(vad[k].turns * TURN + vad[k].tail);
+        unsigned char *pcm = calloc(n, 2);
+        for (size_t i = 0; i < n; i++)
+            if (i % TURN < TURN * 3 / 10) pcm[2 * i + 1] = i / 20 % 2 ? 0x20 : 0xE0;
+        spore_buf ev = {0};
+        spore_buf_puts(&ev, "{\"type\":\"input_audio_buffer.append\",\"audio\":\"");
+        spore__base64(&ev, pcm, n * 2);
+        spore_buf_puts(&ev, "\"}");
+        asr_mode = vad[k].mode;
+        n_asr = n_generate = 0;
+        rt_event(s, text_item, "");
+        CHECK(rt_event(s, ev.ptr, vad[k].want ? vad[k].want : "\"response.") == !!vad[k].want);
+        CHECK(n_asr == vad[k].asr);
+        CHECK(n_generate == vad[k].generated);
+        spore_buf_free(&ev);
+        free(pcm);
         spore__rt_close(s);
     }
     spore_rt_free(rt);
@@ -718,6 +765,7 @@ static void test_serve_dir_routes(void) {
 #endif
 
 int main(void) {
+    test_random();
     test_parse_head();
     test_dechunk();
     test_unroute();

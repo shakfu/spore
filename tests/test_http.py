@@ -583,13 +583,52 @@ def test_static_range_unsatisfiable(media, path, rng, size):
         "Range: bytes=3-1\r\n",
         "Range: items=0-1\r\n",
         "Range: bytes=x-1\r\n",
-        'Range: bytes=0-1\r\nIf-Range: "v1"\r\n',  # no validators to match
+        'Range: bytes=0-1\r\nIf-Range: "v1"\r\n',  # not the file's ETag
     ],
 )
 def test_static_range_ignored(media, extra):
     srv, data = media
     status, h, body = request(srv, get("/a.bin", extra=extra))
     assert status == 200 and body == data and h["accept-ranges"] == "bytes"
+
+
+def test_static_etag_revalidates(media):
+    srv, data = media
+    status, h, _ = request(srv, get("/a.bin"))
+    tag = h["etag"]
+    assert status == 200 and re.fullmatch(r'"[0-9a-f-]+"', tag) and "last-modified" not in h
+    assert request(srv, get("/empty.bin"))[1]["etag"] != tag
+    for inm in (tag, f"W/{tag}", f'"x", {tag}', "*"):
+        status, h, body = request(srv, get("/a.bin", extra=f"If-None-Match: {inm}\r\n"))
+        assert status == 304 and h["etag"] == tag and not body, inm
+        assert "content-length" not in h and "content-type" not in h
+    for inm in ('"x"', tag.strip('"'), tag[:-1]):
+        status, _, body = request(srv, get("/a.bin", extra=f"If-None-Match: {inm}\r\n"))
+        assert status == 200 and body == data, inm
+    # If-None-Match is evaluated before Range (RFC 9110 13.2.2).
+    both = f"Range: bytes=0-3\r\nIf-None-Match: {tag}\r\n"
+    assert request(srv, get("/a.bin", extra=both))[0] == 304
+
+
+def test_static_etag_notices_a_same_size_edit_with_the_old_mtime(media, tmp_path):
+    srv, data = media
+    path = tmp_path / "a.bin"
+    st = path.stat()
+    tag = request(srv, get("/a.bin"))[1]["etag"]
+    time.sleep(0.05)  # past the clock tick of a file timestamp
+    path.write_bytes(data[::-1])
+    os.utime(path, ns=(st.st_atime_ns, st.st_mtime_ns))
+    status, h, body = request(srv, get("/a.bin", extra=f"If-None-Match: {tag}\r\n"))
+    assert status == 200 and body == data[::-1] and h["etag"] != tag
+
+
+def test_static_if_range(media):
+    srv, data = media
+    tag = request(srv, get("/a.bin"))[1]["etag"]
+    for ir, want in ((tag, 206), (f"W/{tag}", 200), ("Thu, 01 Jan 2026 00:00:00 GMT", 200)):
+        status, h, body = request(srv, get("/a.bin", extra=f"Range: bytes=0-3\r\nIf-Range: {ir}\r\n"))
+        assert status == want and body == (data[:4] if want == 206 else data), ir
+        assert h["etag"] == tag
 
 
 def test_static_head_range(media):

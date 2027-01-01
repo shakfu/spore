@@ -11,7 +11,9 @@ extern "C" {
 
 typedef struct {
     const char *model_path; /* GGUF file */
-    int n_ctx;              /* context tokens; 0 = the model's training size */
+    int n_ctx;              /* context tokens; 0 = the model's training size.
+                               With `embedding`, also the longest input; 0 then
+                               allows at most 8192 */
     int n_gpu_layers;       /* layers to offload; 0 = CPU only */
     int n_threads;          /* 0 = llama.cpp default */
     int embedding;          /* serve embeddings instead of completions */

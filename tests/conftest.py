@@ -11,6 +11,7 @@ from pathlib import Path
 import pytest
 
 SPORE = os.environ.get("SPORE_BIN", str(Path(__file__).parents[1] / "build" / "spore"))
+os.environ.pop("LLAMA_API_KEY", None)  # `spore serve` would require it
 # Set when SPORE_BIN is tests/test_server.c, which stops through stdin and has
 # only the core and ws routes.
 IS_TEST_SERVER = "SPORE_TEST_SERVER" in os.environ

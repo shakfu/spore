@@ -16,7 +16,7 @@
 extern "C" {
 #endif
 
-#define SPORE_VERSION "0.3.1"
+#define SPORE_VERSION "0.4.0"
 #define SPORE_MAX_HEADERS 32
 
 typedef struct spore_server spore_server;
@@ -164,6 +164,12 @@ int spore_closed(spore_resp *resp);
  * Not on Windows, nor is spore_mime(): see docs/dev/windows-static.md. */
 void spore_serve_dir(spore_req *req, spore_resp *resp, const char *root);
 const char *spore_mime(const char *path);
+
+/* ---- random bytes ------------------------------------------------------- */
+
+/* Fill `buf` with secure random bytes, for a token. Returns 0, or -1 with
+ * errno set if the system has no secure source; `buf` is then unusable. */
+int spore_random(void *buf, size_t len);
 
 /* Growable byte buffer. Allocation failure sets `err` and later appends
  * become no-ops, so callers check once at the end. */

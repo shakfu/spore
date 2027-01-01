@@ -52,6 +52,7 @@ def test_modules_lists_core_first():
     (["--jinja"], "unknown option --jinja"),
     (["--static", "/tmp"], "unknown option --static"),  # renamed --path
     (["--api-key", "a,b"], "one key"),
+    (["--api-key", ""], "one key"),
     (["--api-key", "a", "--api-key-file", "/dev/null"], "exclusive"),
     (sum((["--origin", f"http://a{i}"] for i in range(16)), []), "--origin"),
 ])
@@ -114,6 +115,43 @@ def test_api_key_file_written_by_hand(spawn, tmp_path):
     srv = spawn("--api-key-file", str(path))
     assert request(srv, get())[0] == 401
     assert request(srv, get(extra="Authorization: Bearer s3cret\r\n"))[0] == 200
+
+
+def auth(key):
+    return get(extra=f"Authorization: Bearer {key}\r\n")
+
+
+def test_api_key_from_environment(spawn, monkeypatch):
+    monkeypatch.setenv("LLAMA_API_KEY", "env-key")
+    srv = spawn()
+    assert request(srv, get())[0] == 401
+    assert request(srv, auth("env-key"))[0] == 200
+
+
+def test_api_key_options_override_the_environment(spawn, monkeypatch, tmp_path):
+    (tmp_path / "key").write_text("file-key\n")
+    monkeypatch.setenv("LLAMA_API_KEY", "env-key")
+    for args, key in ((["--api-key", "arg-key"], "arg-key"),
+                      (["--api-key-file", str(tmp_path / "key")], "file-key")):
+        srv = spawn(*args)
+        assert request(srv, auth(key))[0] == 200
+        assert request(srv, auth("env-key"))[0] == 401
+
+
+@pytest.mark.parametrize("key", ["", "a,b", "a b", "a\n"])
+def test_bad_api_key_in_environment_is_refused(monkeypatch, key):
+    monkeypatch.setenv("LLAMA_API_KEY", key)
+    p = run("serve", "--port", "0")
+    assert p.returncode == 2 and "LLAMA_API_KEY: expected one key" in p.stderr
+
+
+def test_token_writes_a_new_private_key(tmp_path):
+    keys = []
+    for name in ("a", "b"):
+        assert run("token", str(tmp_path / name)).returncode == 0
+        assert (tmp_path / name).stat().st_mode & 0o777 == 0o600
+        keys.append((tmp_path / name).read_text())
+    assert all(re.fullmatch(r"[0-9a-f]{64}\n", k) for k in keys) and keys[0] != keys[1]
 
 
 def test_token_refuses_unwritable_path():

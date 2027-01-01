@@ -15,7 +15,7 @@ Open issues found during the 0.1.0 work. Deliberate deviations from the RFCs are
 
 - **Windows: core and `ws` only.** Not ported: Unix sockets, static files ([windows-static.md](windows-static.md)), `llm`, `realtime`, `backends/` and the `spore` executable. A client that disconnects while its reply is pending is noticed only at the next send.
 
-- **No conditional requests.** Static files get no `ETag` or `Last-Modified`, so `If-Range` always yields the whole file. Multiple ranges get the whole file.
+- **Multiple ranges** in one `Range` header get the whole file.
 
 ## WebSockets
 
@@ -31,7 +31,7 @@ Open issues found during the 0.1.0 work. Deliberate deviations from the RFCs are
 
 ## Realtime
 
-- **Energy VAD.** Background noise above the threshold starts turns. `semantic_vad` is accepted but maps `eagerness` onto silence lengths (300/600/1200 ms).
+- **Energy VAD.** Background noise above the threshold starts turns. A turn with an empty transcript gets no response. But noise during the transcription of a question discards that question's response, as any speech would. `semantic_vad` is accepted but maps `eagerness` onto silence lengths (300/600/1200 ms).
 
 - **Not implemented:** tools and function calls, G.711 (`audio/pcmu`, `audio/pcma`), transcription-only sessions, out-of-band responses (`conversation: "none"`, `response.input`), `idle_timeout_ms`, input transcription deltas, and audio in `conversation.item.retrieved` (only lengths are stored).
 
@@ -64,6 +64,8 @@ Open issues found during the 0.1.0 work. Deliberate deviations from the RFCs are
 - **ggml version skew.** whisper.cpp (ggml 0.23) links against llama.cpp's ggml 0.25. It is verified for the installed builds only; see `design.md`.
 
 ## LLM layer
+
+- **Embedding input is capped at 8192 tokens by default**, also for models with a longer context; `-c N` raises the cap. The whole input must fit one micro-batch, and its buffers grow with the square of the size.
 
 - **Prompt-cache slots share one KV buffer.** Attention covers the cells of every slot, so filled slots slow generation (about 14% with three 2k-token slots on CPU). Separate buffers would split `n_ctx` between slots instead.
 

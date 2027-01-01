@@ -398,6 +398,7 @@ static void serve_usage(FILE *f) {
             "  --unix PATH        bind a Unix socket instead of TCP\n"
             "  --api-key KEY      require 'Authorization: Bearer KEY'; other users see KEY in ps\n"
             "  --api-key-file F   read the key from F (see 'spore token'); print a URL with it\n"
+            "                     without either, LLAMA_API_KEY in the environment is the key\n"
             "  --origin O         also allow this Origin (repeatable)\n"
             "  --origins-only     allow only --origin values, not loopback origins\n"
             "  --allow-host H     also allow this Host name (repeatable); checked on Unix sockets too\n"
@@ -460,6 +461,16 @@ static void set_host(spore_config *cfg, const char *v) {
     }
 }
 
+/* Exit unless `key` is one key: a list or an empty value is a mistake, and
+ * serving without a key would hide it. */
+static void check_key(const char *from, const char *name, const char *key) {
+    int ok = *key != '\0';
+    for (const char *p = key; *p; p++) ok &= !isspace((unsigned char)*p) && *p != ',';
+    if (ok) return;
+    fprintf(stderr, "spore: %s%s: expected one key on one line\n", from, name);
+    exit(2);
+}
+
 /* One key, as written by `spore token`: a single line without spaces. */
 static void read_key_file(const char *path, char *key, size_t cap) {
     FILE *f = fopen(path, "r");
@@ -471,13 +482,8 @@ static void read_key_file(const char *path, char *key, size_t cap) {
     int more = fgetc(f) != EOF;
     fclose(f);
     while (n && isspace((unsigned char)key[n - 1])) n--;
-    key[n] = '\0';
-    int ok = n && !more;
-    for (size_t i = 0; i < n; i++) ok &= !isspace((unsigned char)key[i]) && key[i] != ',';
-    if (!ok) {
-        fprintf(stderr, "spore: --api-key-file %s: expected one key on one line\n", path);
-        exit(2);
-    }
+    key[more ? 0 : n] = '\0'; /* too long: refused as empty */
+    check_key("--api-key-file ", path, key);
 }
 
 int serve_main(int argc, char **argv) {
@@ -517,8 +523,8 @@ int serve_main(int argc, char **argv) {
         else if (CLI_ARG("--host")) set_host(&cfg, v);
         else if (CLI_ARG("--unix")) cfg.unix_path = v;
         else if (CLI_ARG("--api-key")) {
-            if (strchr(v, ',')) {
-                fprintf(stderr, "spore: --api-key: spore accepts one key\n");
+            if (!*v || strchr(v, ',')) {
+                fprintf(stderr, "spore: --api-key: expected one key\n");
                 return 2;
             }
             cfg.token = v;
@@ -585,6 +591,8 @@ int serve_main(int argc, char **argv) {
         read_key_file(key_file, key, sizeof key);
         cfg.token = key;
     }
+    if (!cfg.token && (cfg.token = getenv("LLAMA_API_KEY")))
+        check_key("LLAMA_API_KEY", "", cfg.token);
 #ifdef SPORE_WITH_LLAMA
     if (mcfg.n_ctx < 0) mcfg.n_ctx = mcfg.embedding ? 0 : 4096;
     if (gpu && !mcfg.n_gpu_layers) mcfg.n_gpu_layers = 999; /* all layers */

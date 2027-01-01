@@ -210,7 +210,7 @@ It also brings back work the constraint avoids: TLS, limits per client address, 
 - **Install rules (done in v0.3.0).** `SPORE_INSTALL` defaults to off in a subproject, so `make install` in psnd does not install spore.
 - **CMake version.** spore requires 3.21 and psnd requires 3.18. psnd can raise its minimum or compile the core and `ws` sources directly (seven files, or six without `static.c`, plus `internal.h` and `port.h`), as it does with mongoose.
 - **Headers (done in v0.3.0).** The core and `ws` sources need only `spore.h`, `spore_json.h` and `spore_ws.h`. No macro is needed to compile them directly.
-- **Random bytes.** psnd gets its token from mongoose's `mg_random()`. `spore token` reads `/dev/urandom` in `examples/spore.c`, outside the library. A `spore_random(void *buf, size_t len)` that fails without a secure source would serve both. On Windows it would call `BCryptGenRandom()`. This is optional; psnd can write its own.
+- **Random bytes.** psnd gets its token from mongoose's `mg_random()`. `spore_random(void *buf, size_t len)` (from v0.4.0) replaces it. It returns -1 without a secure source, and needs no extra library on Windows.
 - **Release.** psnd should vendor a tagged version, since the API may change in any 0.x release.
 
 ## Order

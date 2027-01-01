@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.21)
-project(spore VERSION 0.3.1 LANGUAGES C)
+project(spore VERSION 0.4.0 LANGUAGES C)
 
 # ---- options ---------------------------------------------------------------
 # The core (HTTP/1.1, access policy, static files, JSON) is always built.
@@ -122,6 +122,23 @@ if(SPORE_INSTALL)
   install(FILES ${PROJECT_BINARY_DIR}/spore-config.cmake
                 ${PROJECT_BINARY_DIR}/spore-config-version.cmake
           DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/spore)
+  # Paths are relative to the .pc file, so an unpacked release archive works.
+  file(RELATIVE_PATH pc_includedir ${CMAKE_INSTALL_FULL_LIBDIR}/pkgconfig
+       ${CMAKE_INSTALL_FULL_INCLUDEDIR})
+  if(WIN32)
+    set(pc_libs -lws2_32)
+  else()
+    set(pc_libs "-pthread -lm")
+  endif()
+  set(pc_defs)
+  foreach(m WS LLM REALTIME)
+    if(SPORE_${m})
+      string(APPEND pc_defs " -DSPORE_WITH_${m}")
+    endif()
+  endforeach()
+  configure_file(spore.pc.in spore.pc @ONLY)
+  install(FILES ${PROJECT_BINARY_DIR}/spore.pc
+          DESTINATION ${CMAKE_INSTALL_LIBDIR}/pkgconfig)
 endif()
 
 # ---- spore executable ---------------------------------------------------------
