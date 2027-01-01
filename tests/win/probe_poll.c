@@ -1,4 +1,4 @@
-/* Socket behaviour the Windows port relies on; see docs/dev/psnd.md.
+/* Socket behaviour the Windows port relies on; see src/port.h.
  * SPDX-License-Identifier: MIT
  *
  * "observe" lines record what the platform does. "PASS"/"FAIL" lines are

@@ -3,7 +3,7 @@ project(spore VERSION 0.4.0 LANGUAGES C)
 
 # ---- options ---------------------------------------------------------------
 # The core (HTTP/1.1, access policy, static files, JSON) is always built.
-if(WIN32) # core and ws only: see docs/dev/psnd.md
+if(WIN32) # core and ws only: see docs/dev/gaps.md
   set(posix_only OFF)
 else()
   set(posix_only ON)

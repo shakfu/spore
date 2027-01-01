@@ -38,7 +38,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v6
-      # The socket behaviour the port relies on (docs/dev/psnd.md).
+      # The socket behaviour the port relies on (src/port.h).
       - run: cmake -S tests/win -B build-win
       - run: cmake --build build-win --config Release
       - run: ctest --test-dir build-win -C Release --verbose
