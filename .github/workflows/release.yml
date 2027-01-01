@@ -1,0 +1,77 @@
+# Pushing a version tag such as 0.3.0 builds, tests and packages spore on each
+# platform, then creates a GitHub release with the archives. A manual run
+# stops after the packages.
+name: release
+
+on:
+  push:
+    tags: ["[0-9]+.[0-9]+.[0-9]+"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    strategy:
+      matrix:
+        include:
+          - { os: ubuntu-latest, ext: tar.gz, tar: czf }
+          - { os: macos-latest, ext: tar.gz, tar: czf }
+          - { os: windows-latest, ext: zip, tar: cf } # core and ws only
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+      - name: Read the version
+        run: |
+          version=$(sed -n 's/^project(spore VERSION \([0-9.]*\).*/\1/p' CMakeLists.txt)
+          grep -q "define SPORE_VERSION \"$version\"" include/spore.h
+          if [ "$GITHUB_REF_TYPE" = tag ] && [ "$GITHUB_REF_NAME" != "$version" ]; then
+            echo "::error::tag $GITHUB_REF_NAME does not match version $version"
+            exit 1
+          fi
+          echo "NAME=spore-$version-$RUNNER_OS-$RUNNER_ARCH" >> "$GITHUB_ENV"
+      - run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+      - run: cmake --build build --config Release --parallel 4
+      - run: ctest --test-dir build -C Release --output-on-failure
+      - name: Package
+        run: |
+          cmake --install build --config Release --prefix "$NAME"
+          cp LICENSE README.md CHANGELOG.md "$NAME/"
+          if [ "$RUNNER_OS" != Windows ]; then
+            mkdir "$NAME/bin"
+            cp build/spore "$NAME/bin/"
+          fi
+          cmake -E tar ${{ matrix.tar }} "$NAME.${{ matrix.ext }}" \
+            ${{ matrix.ext == 'zip' && '--format=zip' || '' }} "$NAME"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ env.NAME }}
+          path: ${{ env.NAME }}.${{ matrix.ext }}
+          if-no-files-found: error
+
+  release:
+    if: github.ref_type == 'tag'
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Take the release notes from CHANGELOG.md
+        run: |
+          awk -v h="## [$GITHUB_REF_NAME]" '/^## /{on = index($0, h) == 1; next} on' CHANGELOG.md > notes.md
+          grep -q '[^[:space:]]' notes.md
+      - run: gh release create "$GITHUB_REF_NAME" dist/* --verify-tag --title "spore $GITHUB_REF_NAME" --notes-file notes.md
