@@ -73,6 +73,7 @@ typedef struct {
     char *pattern;
     size_t plen;
     int prefix;
+    int open; /* served without the token */
     spore_handler fn;
     void *ud;
 } route;
@@ -542,6 +543,26 @@ static int keep_alive(spore_server *s, const spore_req *req) {
            !spore__has_token(spore_header_get(req, "Connection"), "close");
 }
 
+static int path_matches(const route *rt, spore_str path) {
+    if (!rt->prefix) return spore_str_eq(path, rt->pattern);
+    return path.len >= rt->plen && memcmp(path.ptr, rt->pattern, rt->plen) == 0;
+}
+
+/* The first route that matches path and method, or NULL. Sets *path_hit
+ * (may be NULL) if the path of any route up to it matches. */
+static const route *find_route(const spore_server *s, const spore_req *req,
+                               int *path_hit) {
+    for (size_t i = 0; i < s->n_routes; i++) {
+        const route *rt = &s->routes[i];
+        if (!path_matches(rt, req->path)) continue;
+        if (path_hit) *path_hit = 1;
+        if (!rt->method || spore_str_eq(req->method, rt->method) ||
+            (!strcmp(rt->method, "GET") && spore_str_eq(req->method, "HEAD")))
+            return rt;
+    }
+    return NULL;
+}
+
 /* Access policy and framing. Returns 0 to dispatch, 1 if a reply was
  * queued, or an error status to send before closing; c->why names the
  * check that answered. */
@@ -609,7 +630,8 @@ static int check(spore_server *s, conn *c, spore_req *req, size_t *clen,
         return rc < 0 ? 500 : 1;
     }
 
-    if (s->token) {
+    const route *rt = s->token ? find_route(s, req, NULL) : NULL;
+    if (s->token && !(rt && rt->open)) {
         spore_str a = spore_header_get(req, "Authorization");
         size_t tl = strlen(s->token);
         int ok = a.len >= 7 && spore__ieq((spore_str){a.ptr, 7}, "Bearer ") &&
@@ -631,20 +653,8 @@ static int check(spore_server *s, conn *c, spore_req *req, size_t *clen,
 static void dispatch(spore_server *s, conn *c, spore_req *req) {
     int keep = keep_alive(s, req);
     int path_hit = 0;
-    for (size_t i = 0; i < s->n_routes; i++) {
-        route *rt = &s->routes[i];
-        if (rt->prefix) {
-            if (req->path.len < rt->plen ||
-                memcmp(req->path.ptr, rt->pattern, rt->plen) != 0)
-                continue;
-        } else if (!spore_str_eq(req->path, rt->pattern)) {
-            continue;
-        }
-        path_hit = 1;
-        if (rt->method && !spore_str_eq(req->method, rt->method) &&
-            !(strcmp(rt->method, "GET") == 0 &&
-              spore_str_eq(req->method, "HEAD")))
-            continue;
+    const route *rt = find_route(s, req, &path_hit);
+    if (rt) {
         req->tail = rt->prefix ? (spore_str){req->path.ptr + rt->plen,
                                              req->path.len - rt->plen}
                                : (spore_str){NULL, 0};
@@ -669,13 +679,10 @@ static void dispatch(spore_server *s, conn *c, spore_req *req) {
     spore_buf allow = {0};
     spore_buf_puts(&allow, "Allow:");
     for (size_t i = 0; i < s->n_routes && !allow.err; i++) {
-        route *rt = &s->routes[i]; /* each has a method: NULL would match */
-        if (!(rt->prefix ? req->path.len >= rt->plen &&
-                               memcmp(req->path.ptr, rt->pattern, rt->plen) == 0
-                         : spore_str_eq(req->path, rt->pattern)))
-            continue;
-        for (int head = 0; head <= !strcmp(rt->method, "GET"); head++) {
-            const char *m = head ? "HEAD" : rt->method;
+        const route *other = &s->routes[i]; /* each has a method: NULL would match */
+        if (!path_matches(other, req->path)) continue;
+        for (int head = 0; head <= !strcmp(other->method, "GET"); head++) {
+            const char *m = head ? "HEAD" : other->method;
             spore_str listed = {allow.ptr + 6, allow.len - 6};
             if (!spore__has_token(listed, m))
                 spore_buf_printf(&allow, "%s %s", allow.len > 6 ? "," : "", m);
@@ -1113,8 +1120,8 @@ int spore_shutdown(spore_server *s, int timeout_ms) {
 
 /* ---- setup ------------------------------------------------------------ */
 
-int spore_route(spore_server *s, const char *method, const char *pattern,
-                spore_handler fn, void *ud) {
+static int add_route(spore_server *s, const char *method, const char *pattern,
+                     spore_handler fn, void *ud, int open) {
     route *rs = realloc(s->routes, (s->n_routes + 1) * sizeof *rs);
     if (!rs) return -1;
     s->routes = rs;
@@ -1136,8 +1143,19 @@ int spore_route(spore_server *s, const char *method, const char *pattern,
     }
     r->fn = fn;
     r->ud = ud;
+    r->open = open;
     s->n_routes++;
     return 0;
+}
+
+int spore_route(spore_server *s, const char *method, const char *pattern,
+                spore_handler fn, void *ud) {
+    return add_route(s, method, pattern, fn, ud, 0);
+}
+
+int spore_route_public(spore_server *s, const char *method,
+                       const char *pattern, spore_handler fn, void *ud) {
+    return add_route(s, method, pattern, fn, ud, 1);
 }
 
 void spore__unroute(spore_server *s, void *ud) {

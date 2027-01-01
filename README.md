@@ -40,7 +40,7 @@ Which transport to use:
 | Anything behind a forwarder or proxy | TCP with a token |
 | Any client, single-user host, no forwarder | TCP without a token is acceptable. Any local process can connect |
 
-`spore token PATH` writes a random 32-byte key to `PATH` with mode `0600`. `spore serve --api-key-file PATH` reads it and prints `http://localhost:<port>/#token=<key>`. Browsers never send the fragment to a server, so it appears in no log or `Referer`. A page reads it and sends `Authorization: Bearer`. `--api-key KEY` also works, but other users can read `KEY` with `ps`.
+`spore token PATH` writes a random 32-byte key to `PATH` with mode `0600`. `spore serve --api-key-file PATH` reads it and prints `http://localhost:<port>/#token=<key>`. Browsers never send the fragment to a server, so it appears in no log or `Referer`. A page reads it and sends `Authorization: Bearer`. To serve such a page with `--path`, add `--public-path`: it serves every file there without the key, and anyone who can connect can read them. `--api-key KEY` also works, but other users can read `KEY` with `ps`.
 
 Not covered:
 
@@ -237,6 +237,8 @@ Other pieces:
 - `spore_new()` copies the strings and lists in `spore_config`, so they may be temporary.
 
 - `spore_serve_dir()` serves static files.
+
+- `spore_route_public()` registers a route that needs no token, for a page that reads its token from the URL fragment.
 
 - `spore_json.h` provides an in-place JSON reader and escaping writers.
 

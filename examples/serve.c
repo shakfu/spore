@@ -402,6 +402,7 @@ static void serve_usage(FILE *f) {
             "  --origins-only     allow only --origin values, not loopback origins\n"
             "  --allow-host H     also allow this Host name (repeatable); checked on Unix sockets too\n"
             "  --path DIR         serve static files from DIR at /\n"
+            "  --public-path      serve the --path files without the key, so a browser can open them\n"
 #ifdef SPORE_WITH_LLM
             "  --workers N        concurrent backend calls (default 1)\n"
             "  --queue N          waiting requests before 503 (default 16)\n"
@@ -489,7 +490,7 @@ int serve_main(int argc, char **argv) {
 #endif
     const char *static_dir = NULL, *origins[16] = {0}, *hosts[16] = {0};
     const char *key_file = NULL;
-    int grace_ms = 5000;
+    int grace_ms = 5000, public_path = 0;
     size_t n_hosts = 0;
     char key[1024];
     size_t n_origins = 0;
@@ -533,6 +534,7 @@ int serve_main(int argc, char **argv) {
             hosts[n_hosts++] = v;
         }
         else if (CLI_ARG("--path")) static_dir = v;
+        else if (CLI_FLAG("--public-path")) public_path = 1;
 #ifdef SPORE_WITH_LLM
         else if (CLI_ARG("--workers")) lcfg.workers = (size_t)cli_long(a, v, 1, 256);
         else if (CLI_ARG("--queue")) lcfg.queue = (size_t)cli_long(a, v, 1, 65536);
@@ -568,6 +570,10 @@ int serve_main(int argc, char **argv) {
         else if (CLI_ARG("--tts-chunk")) tcfg.chunk_codes = (int)cli_long(a, v, -1, 10000);
 #endif
         else cli_unknown("serve", a);
+    }
+    if (public_path && !static_dir) {
+        fprintf(stderr, "spore: --public-path needs --path\n");
+        return 2;
     }
     cfg.origins = origins;
     if (n_hosts) cfg.hosts = hosts;
@@ -656,11 +662,16 @@ int serve_main(int argc, char **argv) {
 #endif
     err |= spore_route(g_srv, "POST", "/echo", on_echo, NULL) ||
            (static_dir &&
-            spore_route(g_srv, "GET", "/*", on_static, (void *)static_dir));
+            (public_path ? spore_route_public : spore_route)(
+                g_srv, "GET", "/*", on_static, (void *)static_dir));
     if (err) {
         fprintf(stderr, "spore: setup failed\n");
         return 1;
     }
+
+    if (cfg.token && static_dir && !public_path)
+        fprintf(stderr, "spore: the --path files need the key, so a browser cannot open "
+                        "them; --public-path serves them without it\n");
 
     struct sigaction sa = {.sa_handler = on_signal};
     sigaction(SIGINT, &sa, NULL);

@@ -556,6 +556,27 @@ static void test_config_lists_are_copied(void) {
     spore_free(srv);
 }
 
+static void test_public_routes(void) {
+    spore_server *srv = spore_new(&(spore_config){.token = "t"});
+    CHECK(srv != NULL);
+    if (!srv) return;
+    char a[] = "a";
+    CHECK(spore_route(srv, "GET", "/p/private", reply_ud, a) == 0);
+    CHECK(spore_route_public(srv, "GET", "/p/*", reply_ud, a) == 0);
+    CHECK(spore_route(srv, "GET", "/p/late", reply_ud, a) == 0);
+    CHECK(spore_route_public(srv, "POST", "/post", reply_ud, a) == 0);
+    CHECK(spore_route(srv, "GET", "/post", reply_ud, a) == 0);
+    CHECK(get_status(srv, "/p/x") == 200);
+    CHECK(get_status(srv, "/p/private") == 401); /* registered first */
+    CHECK(get_status(srv, "/p/late") == 200);    /* the prefix matches first */
+    CHECK(get_status(srv, "/post") == 401);      /* public for POST only */
+    CHECK(get_status(srv, "/unknown") == 401);   /* not 404 */
+    CHECK(get_status_with(srv, "/p/x", "Host: evil.com\r\n") == 403);
+    CHECK(get_status_with(srv, "/p/x", "Host: localhost\r\nOrigin: http://evil.com\r\n") == 403);
+    CHECK(get_status_with(srv, "/p/private", "Host: localhost\r\nAuthorization: Bearer t\r\n") == 200);
+    spore_free(srv);
+}
+
 static void test_unroute(void) {
     spore_server *srv = spore_new(&(spore_config){0});
     CHECK(srv != NULL);
@@ -700,6 +721,7 @@ int main(void) {
     test_parse_head();
     test_dechunk();
     test_unroute();
+    test_public_routes();
     test_config_lists_are_copied();
 #ifndef _WIN32
     test_serve_dir_routes();

@@ -267,6 +267,7 @@ def test_stalled_reader_closed(tmp_path, spawn):
 @pytest.mark.parametrize("args,needle", [
     (["--port", "70000"], "--port"),
     (["--port", "80x"], "--port"),
+    (["--public-path"], "--path"),
     (sum((["--origin", f"http://a{i}"] for i in range(16)), []), "--origin"),
 ])
 def test_bad_flags_rejected(args, needle):
@@ -598,6 +599,20 @@ def test_static_head_range(media):
         status, h, _ = read_response(s, head_only=True)
         assert status == 206 and h["content-length"] == "4"
         assert read_response(s)[0] == 200  # no body bytes in between
+
+
+@full_server_only
+def test_public_path_needs_no_key(tmp_path, spawn):
+    (tmp_path / "index.html").write_text("page")
+    args = ["--path", str(tmp_path), "--api-key", "k"]
+    srv = spawn(*args)
+    assert request(srv, get("/"))[0] == 401
+    srv = spawn(*args, "--public-path")
+    assert request(srv, get("/"))[2] == b"page"
+    assert request(srv, get("/", host="evil.com"))[0] == 403
+    assert request(srv, get("/health"))[0] == 401
+    assert request(srv, b"POST /echo HTTP/1.1\r\nHost: localhost\r\nContent-Length: 1\r\n\r\nx")[0] == 401
+    assert request(srv, get("/health", extra="Authorization: Bearer k\r\n"))[0] == 200
 
 
 # ---- access log ------------------------------------------------------------

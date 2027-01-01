@@ -191,25 +191,6 @@ The Host check still applies to `/`. The browser may keep the URL, with its toke
 
 Tests in psnd: `/` without a token is served; `/ws` without a token, or with a wrong one, is refused; `/ws` with a valid token and a foreign `Origin` is refused.
 
-### Separate bug: `spore serve` cannot load a page when a token is set
-
-psnd does not depend on this. `check()` requires the token on every request, before routing (line 635). So the page that should read `#token=` is itself refused.
-
-Reproduced with `spore serve --path www --api-key-file key`:
-
-```
-open http://localhost:18081/#token=e2c9...
-GET /                              401
-GET /index.html                    401
-GET / with Authorization: Bearer   200
-```
-
-One fix is `spore_route_public()`: a route served without the token, with the Host and Origin checks still applied. Its rules:
-
-- The first route that matches path and method decides, as in `dispatch()`. A public route registered after a matching private one must not open it.
-- No match without a token gets 401, not 404 or 405.
-- A public catch-all, such as the static directory in `spore serve`, matches every unknown path. Those paths then get 404 while private routes get 401, so a client can probe for routes. Accept and document this, or make only listed files public.
-
 ### If spore ever listens on other addresses
 
 This is not recommended. If the decision changes, these conditions keep an unsafe setup from starting by mistake:
@@ -245,4 +226,3 @@ One release avoids a version without the web UI on Windows. The cost: any psnd r
 - Does anyone use psnd's `--web-host`? If so, is an SSH tunnel acceptable to them?
 - Must `spore` itself run on Windows, or only the library? The second is much less work.
 - Should psnd publish releases before step 3? If so, should they leave out the web UI?
-- Should `spore serve` make static files public by default, or only with a flag?

@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- `spore serve --public-path` serves the `--path` files without the key. Before, a page that reads `#token=` could not load, because the token was checked before routing and a browser cannot attach it when it opens a URL. This is a flag, not the default: `--path` may hold private files, and the key protected them until now. With a key and no flag, `serve` prints a hint. The library call is `spore_route_public()`.
+
 ## [0.3.1]
 
 - `spore_new()` copies `spore_config.origins` and `hosts`, as it already did `token` and `unix_path`. Before, it kept the caller's pointers, so lists that did not outlive the call were read after they were gone, and allowed origins got 403.

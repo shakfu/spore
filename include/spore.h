@@ -102,6 +102,11 @@ uint16_t spore_port(const spore_server *srv);
  * req->tail. First match wins. Returns 0, or -1 on allocation failure. */
 int spore_route(spore_server *srv, const char *method, const char *pattern,
                 spore_handler fn, void *ud);
+/* As spore_route(), but served without the token; the other checks still
+ * apply. For pages and assets without secrets. A route registered earlier
+ * that matches the same request keeps its token check. */
+int spore_route_public(spore_server *srv, const char *method,
+                       const char *pattern, spore_handler fn, void *ud);
 
 /* Run one loop iteration, waiting at most timeout_ms (-1: no limit).
  * Returns 0, or -1 with errno set on a fatal poll error. */
